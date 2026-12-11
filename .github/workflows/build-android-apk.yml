@@ -1,0 +1,87 @@
+name: Build Native Android 17 APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - '.github/workflows/build-android-apk.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - '.github/workflows/build-android-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK (API 37.1 / Android 17)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-37.1
+            build-tools;37.0.0
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Run unit tests and build Android 17 APKs
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug assembleRelease
+
+      - name: Stage APK outputs
+        run: |
+          mkdir -p dist-apk
+          cp android/app/build/outputs/apk/release/app-release.apk dist-apk/NB3-Studio-Android17-release.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/NB3-Studio-Android17-debug.apk
+          ls -lh dist-apk
+
+      - name: Upload APK build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nb3-studio-android17-apk
+          path: dist-apk/*.apk
+          retention-days: 90
+
+      - name: Publish downloadable APK to GitHub Release (main)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="android-latest"
+          NOTES="Native Android 17 (API 37.1) APK for Nano Banana 3 8K Batch Studio — optimized for POCO F7 (120Hz DCI-P3 AMOLED) & Xiaomi HyperOS 4."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist-apk/NB3-Studio-Android17-release.apk \
+              dist-apk/NB3-Studio-Android17-debug.apk \
+              --clobber
+          else
+            gh release create "$TAG" \
+              dist-apk/NB3-Studio-Android17-release.apk \
+              dist-apk/NB3-Studio-Android17-debug.apk \
+              --title "NB3 Studio Native Android 17 APK (Latest)" \
+              --notes "$NOTES"
+          fi
