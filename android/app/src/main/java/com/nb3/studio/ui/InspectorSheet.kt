@@ -72,6 +72,7 @@ import com.nb3.studio.ui.components.CheckerboardCanvas
 import com.nb3.studio.ui.components.MinimalChip
 import com.nb3.studio.ui.theme.LocalStudioPalette
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.max
 
@@ -102,7 +103,9 @@ fun InspectorOverlay(
     var selectedIdx by remember(record.id) { mutableIntStateOf(0) }
     val activeOutput = record.outputs.getOrNull(selectedIdx) ?: record.outputs.firstOrNull()
 
-    var scale by remember(selectedIdx) { mutableFloatStateOf(1f) }
+    val zoomAnim = remember(selectedIdx) { androidx.compose.animation.core.Animatable(1f) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scale = zoomAnim.value
     var pan by remember(selectedIdx) { mutableStateOf(Offset.Zero) }
     var backdrop by remember { mutableStateOf(BackdropStyle.OLED) }
     var compareRef by remember { mutableStateOf(false) }
@@ -166,19 +169,24 @@ fun InspectorOverlay(
                 .pointerInput(selectedIdx) {
                     detectTapGestures(
                         onDoubleTap = {
-                            if (scale > 1.2f) {
-                                scale = 1f
-                                pan = Offset.Zero
-                            } else {
-                                scale = 3f
+                            val target = if (zoomAnim.value > 1.2f) 1f else 3f
+                            if (target == 1f) pan = Offset.Zero
+                            scope.launch {
+                                zoomAnim.animateTo(
+                                    targetValue = target,
+                                    animationSpec = androidx.compose.animation.core.spring(
+                                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+                                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+                                    ),
+                                )
                             }
                         },
                     )
                 }
                 .pointerInput(selectedIdx) {
                     detectTransformGestures { _, gesturePan, gestureZoom, _ ->
-                        val nextScale = (scale * gestureZoom).coerceIn(1f, 6f)
-                        scale = nextScale
+                        val nextScale = (zoomAnim.value * gestureZoom).coerceIn(1f, 6f)
+                        scope.launch { zoomAnim.snapTo(nextScale) }
                         pan = if (nextScale <= 1.01f) {
                             Offset.Zero
                         } else {

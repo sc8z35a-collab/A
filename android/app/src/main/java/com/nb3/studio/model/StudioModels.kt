@@ -457,6 +457,7 @@ data class BatchQueueItem(
     val mask: MaskData? = null,
     val overrides: BatchItemOverride = BatchItemOverride(),
     val status: BatchItemStatus = BatchItemStatus.QUEUED,
+    val statusNote: String? = null,
     val attempts: Int = 0,
     val error: String? = null,
     val result: BatchItemResult? = null,

@@ -2,19 +2,35 @@ package com.nb3.studio.ui.components
 
 import android.graphics.Bitmap
 import android.util.LruCache
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -26,34 +42,89 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nb3.studio.R
 import com.nb3.studio.graphics.HighResImageEngine
 import com.nb3.studio.ui.theme.LocalStudioPalette
 import java.io.File
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
  * Bounded 24MB Display P3 thumbnail cache for lock-free 120Hz scrolling.
+ * Integrates with NB3Application.onTrimMemory() so HyperOS 4 LMKD never kills the background app.
  */
 object ThumbnailMemoryCache {
-    private val cache = object : LruCache<String, Bitmap>(24 * 1024) {
+    private const val MAX_KB = 24 * 1024
+    private val cache = object : LruCache<String, Bitmap>(MAX_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
     }
 
     fun get(key: String): Bitmap? = cache.get(key)
+
     fun put(key: String, bmp: Bitmap) {
         if (!bmp.isRecycled) cache.put(key, bmp)
     }
+
+    fun trimToHalf() {
+        cache.trimToSize(MAX_KB / 2)
+    }
+
+    fun evictAll() {
+        cache.evictAll()
+    }
+}
+
+/**
+ * GPU-composited 120Hz spring tactile press modifier with POCO F7 X-axis haptic feedback.
+ * Zero layout passes during press/release.
+ */
+fun Modifier.tactileScaleClick(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.96f,
+    haptic: Boolean = true,
+    onClick: () -> Unit,
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val hapticFeedback = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && enabled) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "tactileScale",
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            onClick = {
+                if (haptic) {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onClick()
+            },
+        )
 }
 
 @Composable
@@ -100,27 +171,79 @@ fun AsyncFileImage(
     }
 }
 
+/**
+ * Circular transparent obsidian-and-gold optical emblem.
+ * Rotates smoothly on GPU ONLY while [spinning] is true (zero idle frames / zero idle battery draw).
+ */
 @Composable
-fun ApertureMark(size: Dp = 22.dp, color: Color = LocalStudioPalette.current.accent) {
-    Canvas(modifier = Modifier.size(size)) {
-        val r = this.size.minDimension / 2f
-        val c = Offset(this.size.width / 2f, this.size.height / 2f)
-        drawCircle(
-            color = color,
-            radius = r * 0.88f,
-            center = c,
-            style = Stroke(width = r * 0.14f),
+fun ApertureMark(
+    size: Dp = 24.dp,
+    spinning: Boolean = false,
+) {
+    val rotation = if (spinning) {
+        val transition = rememberInfiniteTransition(label = "apertureSpin")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 4800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "apertureAngle",
+        ).value
+    } else {
+        0f
+    }
+
+    Image(
+        painter = painterResource(id = R.drawable.ic_nb3_emblem),
+        contentDescription = "NB3",
+        contentScale = ContentScale.Fit,
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .graphicsLayer { rotationZ = rotation },
+    )
+}
+
+/**
+ * Subtle GPU-composited golden shimmer sweep for actively running 8K batch items.
+ */
+@Composable
+fun ActiveProgressSweep(modifier: Modifier = Modifier) {
+    val palette = LocalStudioPalette.current
+    val transition = rememberInfiniteTransition(label = "progressSweep")
+    val phase by transition.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "sweepPhase",
+    )
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(2.dp),
+    ) {
+        val w = size.width
+        val beamW = w * 0.42f
+        val startX = (phase * w) - (beamW / 2f)
+        drawRect(
+            color = palette.accent.copy(alpha = 0.14f),
+            size = size,
         )
-        for (i in 0 until 6) {
-            val angle = Math.toRadians((i * 60.0) - 90.0)
-            val x1 = c.x + (r * 0.86f * cos(angle)).toFloat()
-            val y1 = c.y + (r * 0.86f * sin(angle)).toFloat()
-            val nextAngle = Math.toRadians(((i + 1) * 60.0) - 90.0)
-            val x2 = c.x + (r * 0.34f * cos(nextAngle)).toFloat()
-            val y2 = c.y + (r * 0.34f * sin(nextAngle)).toFloat()
-            drawLine(color = color, start = Offset(x1, y1), end = Offset(x2, y2), strokeWidth = r * 0.11f)
-        }
-        drawCircle(color = color, radius = r * 0.2f, center = c)
+        drawRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, palette.accent, Color.Transparent),
+                startX = startX,
+                endX = startX + beamW,
+            ),
+            topLeft = Offset(startX.coerceAtLeast(0f), 0f),
+            size = Size(beamW.coerceAtMost(w), size.height),
+        )
     }
 }
 
@@ -134,15 +257,27 @@ fun MinimalChip(
     padding: PaddingValues = PaddingValues(horizontal = 11.dp, vertical = 7.dp),
 ) {
     val palette = LocalStudioPalette.current
-    val bg = if (selected) palette.accentSoft else palette.surfaceElevated
-    val border = if (selected) palette.accent.copy(alpha = 0.7f) else palette.border
-    val textColor = if (selected) palette.accent else palette.textPrimary
+    val bg by animateColorAsState(
+        targetValue = if (selected) palette.accentSoft else palette.surfaceElevated,
+        animationSpec = tween(180),
+        label = "chipBg",
+    )
+    val border by animateColorAsState(
+        targetValue = if (selected) palette.accent.copy(alpha = 0.72f) else palette.border,
+        animationSpec = tween(180),
+        label = "chipBorder",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) palette.accent else palette.textPrimary,
+        animationSpec = tween(180),
+        label = "chipText",
+    )
 
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = bg,
         border = BorderStroke(1.dp, border),
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier.tactileScaleClick(pressedScale = 0.95f, onClick = onClick),
     ) {
         Row(
             modifier = Modifier.padding(padding),

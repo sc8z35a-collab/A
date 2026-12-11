@@ -140,11 +140,19 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Selects the highest refresh-rate display mode matching native resolution (e.g. 120Hz on POCO F7)
-     * so Xiaomi HyperOS 4 keeps Compose gestures & 8K loupe panning at 120fps.
+     * Android 15–17 Adaptive Refresh Rate (ARR) optimization for POCO F7 + HyperOS 4:
+     * - Enables instant 120Hz touch/scroll/gesture boost (`frameRateBoostOnTouchEnabled`)
+     * - Enables power-saving dynamic step-down (`isFrameRatePowerSavingsBalanced`) when static/idle
+     *   (e.g. while reading prompts or awaiting 8K server synthesis) — zero latency loss, lower OLED drain.
+     * - Falls back to highest-Hz display mode on Android 12–14 (API 31–34).
      */
     private fun requestHighestRefreshRateMode() {
         runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                window.frameRateBoostOnTouchEnabled = true
+                window.isFrameRatePowerSavingsBalanced = true
+                return
+            }
             val currentDisplay = display ?: return
             val activeMode = currentDisplay.mode
             val bestMode = currentDisplay.supportedModes

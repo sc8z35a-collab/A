@@ -131,6 +131,7 @@ class BatchExecutionWorker(
                                             if (q.id == item.id) {
                                                 q.copy(
                                                     status = if (attempt == 1) BatchItemStatus.RUNNING else BatchItemStatus.RETRYING,
+                                                    statusNote = if (attempt > 1) "再試行 ($attempt/$maxAttempts)…" else null,
                                                     attempts = attempt,
                                                     error = null,
                                                 )
@@ -148,6 +149,20 @@ class BatchExecutionWorker(
                                         item = item,
                                         allReferences = references,
                                         orderIndex = orderIndex,
+                                        onStageUpdate = { stageLabel ->
+                                            repo.updateState { st ->
+                                                st.copy(
+                                                    queue = st.queue.map { q ->
+                                                        if (q.id == item.id) q.copy(statusNote = stageLabel) else q
+                                                    },
+                                                )
+                                            }
+                                            updateProgressNotification(
+                                                finishedCount.get(),
+                                                totalCount,
+                                                "${item.title}: $stageLabel",
+                                            )
+                                        },
                                     )
 
                                     val eff = RequestBuilder.resolveEffectiveItemConfig(config, item, references, orderIndex)
@@ -194,6 +209,7 @@ class BatchExecutionWorker(
                                                 if (q.id == item.id) {
                                                     q.copy(
                                                         status = BatchItemStatus.COMPLETED,
+                                                        statusNote = null,
                                                         error = null,
                                                         result = finalResult,
                                                     )
@@ -220,6 +236,7 @@ class BatchExecutionWorker(
                                                 if (q.id == item.id) {
                                                     q.copy(
                                                         status = BatchItemStatus.FAILED,
+                                                        statusNote = null,
                                                         error = err.message ?: "生成エラー",
                                                     )
                                                 } else {

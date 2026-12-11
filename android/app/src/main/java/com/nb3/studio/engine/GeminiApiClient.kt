@@ -34,6 +34,7 @@ import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.IOException
@@ -66,9 +67,10 @@ class GeminiApiClient(private val outputDir: File) {
     }
 
     private val baseHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .connectionPool(ConnectionPool(6, 3, TimeUnit.MINUTES))
+        .pingInterval(30, TimeUnit.SECONDS)
         .connectTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
         .readTimeout(360, TimeUnit.SECONDS)
         .callTimeout(420, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
@@ -127,12 +129,127 @@ class GeminiApiClient(private val outputDir: File) {
         item: BatchQueueItem,
         allReferences: List<ReferenceAsset>,
         orderIndex: Int,
+        onStageUpdate: (suspend (String) -> Unit)? = null,
     ): BatchItemResult = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
         if (key.isEmpty()) {
             throw GeminiRequestException("Gemini Studio APIキーが未設定です", 401, retryable = false)
         }
 
+        val eff = RequestBuilder.resolveEffectiveItemConfig(config, item, allReferences, orderIndex)
+        val plannedStages = RequestBuilder.resolveUpscaleStages(eff)
+
+        if (plannedStages.size > 1) {
+            return@withContext executeMultiStageUpscale(
+                apiKey = key,
+                config = config,
+                item = item,
+                initialReferences = eff.resolvedReferences,
+                stages = plannedStages,
+                orderIndex = orderIndex,
+                onStageUpdate = onStageUpdate,
+            )
+        }
+
+        try {
+            executeSingleInteraction(key, config, item, allReferences, orderIndex)
+        } catch (err: GeminiRequestException) {
+            // Runtime safety net: if Nano Banana 3 rejects a 1-pass upscale due to >4x factor,
+            // transparently fall back to 2-stage (2K -> target) upscale without failing the user!
+            if (eff.taskMode == TaskMode.UPSCALE &&
+                eff.imageSize == ImageSizeOption.S8K &&
+                eff.resolvedReferences.isNotEmpty() &&
+                isUpsamplingLimitError(err.message)
+            ) {
+                executeMultiStageUpscale(
+                    apiKey = key,
+                    config = config,
+                    item = item,
+                    initialReferences = eff.resolvedReferences,
+                    stages = listOf(ImageSizeOption.S2K, ImageSizeOption.S8K),
+                    orderIndex = orderIndex,
+                    onStageUpdate = onStageUpdate,
+                )
+            } else {
+                throw err
+            }
+        }
+    }
+
+    private suspend fun executeMultiStageUpscale(
+        apiKey: String,
+        config: StudioConfig,
+        item: BatchQueueItem,
+        initialReferences: List<ReferenceAsset>,
+        stages: List<ImageSizeOption>,
+        orderIndex: Int,
+        onStageUpdate: (suspend (String) -> Unit)?,
+    ): BatchItemResult {
+        val startedNs = System.nanoTime()
+        var currentRefs = initialReferences
+        val tempIntermediateFiles = mutableListOf<File>()
+        var lastResult: BatchItemResult? = null
+
+        try {
+            stages.forEachIndexed { idx, targetSize ->
+                val stageNum = idx + 1
+                val totalStages = stages.size
+                onStageUpdate?.invoke("${targetSize.wireValue} 拡大中 ($stageNum/$totalStages)…")
+
+                val stageItem = item.copy(
+                    referenceIds = currentRefs.map { it.id },
+                    useGlobalReferences = false,
+                    overrides = item.overrides.copy(
+                        taskMode = TaskMode.UPSCALE,
+                        imageSize = targetSize,
+                    ),
+                )
+                val res = executeSingleInteraction(
+                    apiKey = apiKey,
+                    config = config,
+                    item = stageItem,
+                    allReferences = currentRefs,
+                    orderIndex = orderIndex,
+                )
+                lastResult = res
+
+                if (idx < stages.lastIndex) {
+                    val intermediateRefs = res.outputs.mapIndexed { outIdx, out ->
+                        val f = File(out.filePath)
+                        tempIntermediateFiles.add(f)
+                        ReferenceAsset(
+                            id = "stage_${idx}_$outIdx",
+                            name = f.name,
+                            mimeType = out.mimeType,
+                            filePath = f.absolutePath,
+                            width = out.width,
+                            height = out.height,
+                            sizeBytes = f.length(),
+                        )
+                    }
+                    if (intermediateRefs.isEmpty()) {
+                        throw GeminiRequestException("中間アップスケール(${targetSize.wireValue})の画像生成に失敗しました")
+                    }
+                    currentRefs = intermediateRefs
+                }
+            }
+        } finally {
+            // Delete temporary intermediate 1K/2K/4K files cleanly so UFS 4.1 stays spotless
+            tempIntermediateFiles.forEach { runCatching { it.delete() } }
+        }
+
+        val finalRes = lastResult ?: throw GeminiRequestException("アップスケール結果が空です")
+        val totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+        return finalRes.copy(durationMs = totalMs)
+    }
+
+    private suspend fun executeSingleInteraction(
+        apiKey: String,
+        config: StudioConfig,
+        item: BatchQueueItem,
+        allReferences: List<ReferenceAsset>,
+        orderIndex: Int,
+    ): BatchItemResult {
         val built = RequestBuilder.buildInteractionPayload(
             config = config,
             item = item,
@@ -148,17 +265,22 @@ class GeminiApiClient(private val outputDir: File) {
             .build()
 
         val startedNs = System.nanoTime()
-        val requestBody = built.payload.toString().toRequestBody(JSON_MEDIA_TYPE)
-        val req = Request.Builder()
-            .url("$BASE_URL/${built.apiVersion}/interactions")
-            .post(requestBody)
-            .header("x-goog-api-key", key)
-            .header("Content-Type", "application/json")
-            .header("Api-Revision", API_REVISION)
-            .build()
-
+        outputDir.mkdirs()
+        // Stream large request JSON via temporary file on UFS 4.1 to cut peak heap duplication
+        val tempReqFile = File(outputDir, ".req_${UUID.randomUUID().toString().take(10)}.tmp")
         val bodyText: String
         try {
+            tempReqFile.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(built.payload.toString())
+            }
+            val req = Request.Builder()
+                .url("$BASE_URL/${built.apiVersion}/interactions")
+                .post(tempReqFile.asRequestBody(JSON_MEDIA_TYPE))
+                .header("x-goog-api-key", apiKey)
+                .header("Content-Type", "application/json")
+                .header("Api-Revision", API_REVISION)
+                .build()
+
             client.newCall(req).execute().use { res ->
                 bodyText = res.body.string()
                 if (!res.isSuccessful) {
@@ -178,6 +300,8 @@ class GeminiApiClient(private val outputDir: File) {
                 message = "通信エラー: ${e.message ?: "Network error"}",
                 retryable = true,
             )
+        } finally {
+            runCatching { tempReqFile.delete() }
         }
 
         val durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
@@ -196,7 +320,12 @@ class GeminiApiClient(private val outputDir: File) {
                 retryable = false,
             )
         }
-        parsed
+        return parsed
+    }
+
+    private fun isUpsamplingLimitError(message: String): Boolean {
+        val lower = message.lowercase()
+        return lower.contains("upsampling") && lower.contains("not supported")
     }
 
     private suspend fun parseInteractionResponse(
