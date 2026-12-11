@@ -378,40 +378,19 @@
     flex-shrink: 0;
   }
 
-  /* Cinematic Optical Masthead */
+  /* Sleek Minimal Optical Ribbon */
   .studio-masthead {
     position: relative;
     z-index: 1;
-    margin: 1rem 1.4rem 0;
-    border-radius: var(--radius-xl);
+    margin: 0.9rem 1.4rem 0;
+    border-radius: var(--radius-lg);
     overflow: hidden;
     border: 1px solid var(--line-subtle);
     background: #0b0c0f;
-    min-block-size: 228px;
+    min-block-size: 92px;
     display: flex;
-    align-items: flex-end;
-    box-shadow: var(--shadow-panel);
-    transition: min-block-size 220ms ease;
-  }
-
-  .studio-masthead.is-compact {
-    min-block-size: 74px;
     align-items: center;
-  }
-
-  .studio-masthead.is-compact .masthead-lead,
-  .studio-masthead.is-compact .masthead-metrics,
-  .studio-masthead.is-compact .masthead-eyebrow {
-    display: none;
-  }
-
-  .studio-masthead.is-compact .masthead-content {
-    padding: 0.9rem 1.5rem;
-  }
-
-  .studio-masthead.is-compact .masthead-title {
-    font-size: 1.15rem;
-    margin: 0;
+    box-shadow: var(--shadow-panel);
   }
 
   .masthead-media {
@@ -424,23 +403,20 @@
     inline-size: 100%;
     block-size: 100%;
     object-fit: cover;
-    object-position: 72% 45%;
-    filter: contrast(1.04) saturate(1.02);
+    object-position: 75% 48%;
+    filter: contrast(1.06) saturate(1.02);
   }
 
   .masthead-scrim {
     position: absolute;
     inset: 0;
-    background:
-      linear-gradient(95deg, rgba(8, 9, 11, 0.95) 0%, rgba(8, 9, 11, 0.82) 48%, rgba(8, 9, 11, 0.28) 100%),
-      linear-gradient(0deg, rgba(8, 9, 11, 0.9) 0%, transparent 55%);
+    background: linear-gradient(95deg, rgba(8, 9, 11, 0.92) 0%, rgba(8, 9, 11, 0.62) 45%, rgba(8, 9, 11, 0.22) 100%);
   }
 
   .masthead-content {
     position: relative;
     z-index: 2;
-    max-inline-size: 820px;
-    padding: 1.65rem 1.85rem;
+    padding: 0.9rem 1.25rem;
     color: #f4f2ec;
   }
 
@@ -922,9 +898,11 @@
   .mode-card {
     position: relative;
     display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    padding: 0.58rem 0.68rem;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.45rem;
+    min-block-size: 36px;
+    padding: 0.42rem 0.65rem;
     border-radius: var(--radius-md);
     background: var(--surface-2);
     border: 1px solid var(--line-subtle);
@@ -942,13 +920,6 @@
     border-color: color-mix(in srgb, var(--accent) 55%, transparent);
   }
 
-  .mode-card-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.35rem;
-  }
-
   .mode-card-icon {
     color: var(--ink-2);
     flex-shrink: 0;
@@ -958,22 +929,15 @@
     color: var(--accent);
   }
 
-  .mode-card-badge {
-    font-family: var(--font-mono);
-    font-size: 0.62rem;
-    letter-spacing: 0.04em;
-    color: var(--ink-3);
-  }
-
-  .mode-card.is-selected .mode-card-badge {
-    color: var(--accent);
-  }
-
   .mode-card-name {
     font-size: 0.8rem;
     font-weight: 600;
     color: var(--ink-1);
-    line-height: 1.25;
+    line-height: 1.2;
+  }
+
+  .mode-card.is-selected .mode-card-name {
+    color: var(--accent);
   }
 
   .mode-subpanel {
@@ -2430,6 +2394,88 @@
 @layer utilities {
   [hidden] {
     display: none !important;
+  }
+
+  .panel-title-row {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+  }
+
+  .dropzone-minimal-label {
+    flex: 1;
+    font-size: 0.82rem;
+    color: var(--ink-2);
+  }
+
+  .mono-link {
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    text-decoration: none;
+  }
+
+  .toggle-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-block-end: 0.8rem;
+  }
+
+  .toggle-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    min-block-size: 34px;
+    padding: 0.32rem 0.68rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--line-strong);
+    background: var(--surface-2);
+    color: var(--ink-2);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+
+  .toggle-chip input {
+    inline-size: 14px;
+    block-size: 14px;
+    margin: 0;
+  }
+
+  .toggle-chip:has(:checked) {
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+    color: var(--accent);
+  }
+
+  .toggle-chip-full {
+    inline-size: 100%;
+    min-block-size: 38px;
+  }
+
+  .studio-shell {
+    grid-template-columns: minmax(304px, 356px) minmax(0, 1fr);
+  }
+
+  .template-chips {
+    margin-block-end: 0;
+  }
+
+  .gallery-media-btn {
+    aspect-ratio: 16 / 10;
+  }
+
+  .gallery-card-body {
+    padding: 0.7rem 0.85rem;
+    gap: 0.35rem;
+  }
+
+  .queue-empty {
+    padding: 1.5rem 1rem;
+    font-size: 0.84rem;
   }
 
   .password-field-wrap button,

@@ -163,7 +163,7 @@ export class HardMaskEditorModal {
     }
 
     this.undoStack = [];
-    this.dimsReadout.textContent = `EXACT MATCH: ${w} × ${h} px (Lossless Binary PNG)`;
+    this.dimsReadout.textContent = `${w} × ${h} PNG`;
     this.renderComposite();
   }
 

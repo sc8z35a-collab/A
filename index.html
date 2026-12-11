@@ -4,92 +4,75 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
-    <meta
-      name="description"
-      content="Google AI Studio (Gemini Studio) APIキーを使用してNano Banana 3 (gemini-nano-banana-3) を最大8K解像度・最大14枚の参考画像・全機能（透過PNG・ダイレクトアップスケール・レイヤーSVG・ハードマスク編集・レイヤー分解・高密度視覚認識・公式Async Batch API）でバッチ処理するプロフェッショナル・スタジオ。"
-    />
-    <title>NANO BANANA 3 — 8K Batch Imaging Studio</title>
+    <meta name="description" content="Nano Banana 3 8K Batch Studio" />
+    <title>NANO BANANA 3</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=Syne:wght@600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23111317'/%3E%3Ccircle cx='32' cy='32' r='19' fill='none' stroke='%23e5b95c' stroke-width='3'/%3E%3Ccircle cx='32' cy='32' r='8' fill='%23e5b95c'/%3E%3C/svg%3E" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23111317'/%3E%3Ccircle cx='32' cy='32' r='19' fill='none' stroke='%23e5b95c' stroke-width='3'/%3E%3Ccircle cx='32' cy='32' r='8' fill='%23e5b95c'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./src/styles/studio.css" />
   </head>
   <body>
-    <a href="#studio-main" class="skip-link visually-hidden">メインワークスペースへスキップ</a>
-
-    <!-- Tactile film-grain ambiance layer (decorative) -->
+    <a href="#studio-main" class="skip-link visually-hidden">メインへ</a>
     <div class="studio-ambiance" aria-hidden="true"></div>
 
-    <!-- Top Studio Chrome Bar -->
+    <!-- Minimal Studio Top Bar -->
     <header class="studio-header">
       <div class="brand-lockup">
         <div class="brand-aperture" aria-hidden="true">
-          <svg viewBox="0 0 36 36" fill="none">
-            <circle cx="18" cy="18" r="16" stroke="currentColor" stroke-width="1.5" opacity="0.45" />
-            <circle cx="18" cy="18" r="10.5" stroke="currentColor" stroke-width="1.75" />
-            <path d="M18 7.5L23.5 18L18 28.5L12.5 18L18 7.5Z" fill="currentColor" opacity="0.88" />
-            <circle cx="18" cy="18" r="2.8" fill="var(--surface-canvas)" />
+          <svg viewBox="0 0 36 36" width="32" height="32" fill="none">
+            <circle cx="18" cy="18" r="15.5" stroke="currentColor" stroke-width="1.4" opacity="0.4" />
+            <circle cx="18" cy="18" r="10" stroke="currentColor" stroke-width="1.6" />
+            <path d="M18 8L23 18L18 28L13 18L18 8Z" fill="currentColor" opacity="0.9" />
+            <circle cx="18" cy="18" r="2.6" fill="var(--surface-canvas)" />
           </svg>
         </div>
-        <div class="brand-copy">
-          <div class="brand-name">NANO BANANA 3</div>
-          <div class="brand-sub">8K BATCH IMAGING STUDIO · GEMINI INTERACTIONS v1beta</div>
-        </div>
+        <h1 id="studio-main" tabindex="-1" class="brand-name">NANO BANANA 3</h1>
       </div>
 
-      <nav class="studio-nav" aria-label="スタジオワークスペース切替">
+      <nav class="studio-nav" aria-label="ワークスペース">
         <button type="button" class="nav-tab is-active" data-view-tab="live-queue" aria-pressed="true" id="tab-live-queue">
-          <span class="nav-tab-label">ライブ並列バッチ</span>
+          <span>バッチ</span>
           <span class="nav-badge" id="nav-queue-count">0</span>
         </button>
         <button type="button" class="nav-tab" data-view-tab="async-batch" aria-pressed="false" id="tab-async-batch">
-          <span class="nav-tab-label">公式 Batch API (24h)</span>
+          <span>Batch API</span>
           <span class="nav-badge" id="nav-async-count">0</span>
         </button>
         <button type="button" class="nav-tab" data-view-tab="gallery" aria-pressed="false" id="tab-gallery">
-          <span class="nav-tab-label">8K 出力ギャラリー</span>
+          <span>ギャラリー</span>
           <span class="nav-badge" id="nav-gallery-count">0</span>
         </button>
       </nav>
 
       <div class="header-actions">
-        <button type="button" class="btn-ghost btn-icon-text" id="btn-demo-showcase" title="高精細サンプルギャラリーを読み込む">
-          <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7">
-            <polygon points="6,4 16,10 6,16" />
-          </svg>
-          <span>デモ体験</span>
-        </button>
-
-        <button type="button" class="btn-ghost btn-icon-text" id="btn-open-code" title="JSONL / TypeScript / Python / cURL を出力">
-          <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7">
-            <polyline points="7,6 3,10 7,14" />
-            <polyline points="13,6 17,10 13,14" />
-          </svg>
-          <span>コード / JSONL</span>
-        </button>
-
+        <button type="button" class="btn-ghost btn-sm" id="btn-demo-showcase">デモ</button>
+        <button type="button" class="btn-ghost btn-sm" id="btn-open-code">JSONL</button>
         <button type="button" class="btn-key-pill" id="btn-open-api-settings" aria-describedby="api-key-status-label">
           <span class="status-dot" id="api-key-dot" data-state="missing"></span>
-          <span id="api-key-status-label">APIキー未設定</span>
+          <span id="api-key-status-label">API Key</span>
         </button>
-
-        <button type="button" class="btn-icon" id="btn-theme-toggle" aria-label="カラーテーマ切替" title="ダーク / ライト切替">
-          <svg aria-hidden="true" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" id="theme-icon">
+        <button type="button" class="btn-icon" id="btn-theme-toggle" aria-label="テーマ切替">
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" id="theme-icon">
             <path d="M16.5 11.8A6.8 6.8 0 0 1 8.2 3.5a7 7 0 1 0 8.3 8.3Z" />
           </svg>
         </button>
       </div>
     </header>
 
-    <!-- Editorial Optical Masthead Banner -->
-    <section class="studio-masthead" id="studio-masthead">
+    <!-- Sleek Optical Telemetry Ribbon -->
+    <section class="studio-masthead" id="studio-masthead" aria-label="アクティブ仕様">
       <div class="masthead-media">
         <img
           src="./src/assets/studio-hero-optics.jpg"
-          alt="チタンとブラス仕上げの中判光学シネマレンズのスタジオ写真"
+          alt=""
           class="masthead-image"
           width="1344"
           height="756"
@@ -98,100 +81,77 @@
         <div class="masthead-scrim" aria-hidden="true"></div>
       </div>
       <div class="masthead-content">
-        <div class="masthead-eyebrow">GOOGLE AI STUDIO · GEMINI-NANO-BANANA-3 · FULL CAPABILITY SUITE</div>
-        <h1 id="studio-main" tabindex="-1" class="masthead-title">
-          8K光学精度のバッチ画像生成を、ブラウザひとつで。
-        </h1>
-        <p class="masthead-lead">
-          最大10880×6120（8K）・最大14枚の参考画像合成・ネイティブ透過PNG・ダイレクトアップスケール・レイヤーSVG・ハードマスク精密編集・マルチレイヤー分解・高密度視覚認識・Google検索グラウンディングを並列キュー＆公式Batch APIで一括処理。
-        </p>
         <div class="masthead-metrics">
           <div class="metric-chip">
-            <span class="metric-label">ACTIVE RESOLUTION</span>
-            <span class="metric-value" id="hero-resolution-readout">8K · 10880 × 6120</span>
+            <span class="metric-label">RES</span>
+            <span class="metric-value" id="hero-resolution-readout">8K · 10880×6120</span>
           </div>
           <div class="metric-chip">
-            <span class="metric-label">REFERENCE CAPACITY</span>
-            <span class="metric-value" id="hero-ref-readout">0 / 14 IMAGES</span>
+            <span class="metric-label">REF</span>
+            <span class="metric-value" id="hero-ref-readout">0 / 14</span>
           </div>
           <div class="metric-chip">
-            <span class="metric-label">API SURFACE</span>
-            <span class="metric-value" id="hero-api-readout">v1beta · PAID TIER</span>
+            <span class="metric-label">API</span>
+            <span class="metric-value" id="hero-api-readout">v1beta</span>
           </div>
         </div>
       </div>
-      <button type="button" class="masthead-collapse-btn" id="btn-toggle-masthead" aria-expanded="true" aria-label="ヒーローバナーを折りたたむ">
-        <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
-          <polyline points="5,12 10,7 15,12" />
-        </svg>
-        <span>コンパクト表示</span>
-      </button>
     </section>
 
     <!-- Main 2-Column Studio Workspace -->
     <main class="studio-shell">
-      <!-- LEFT CONTROL RAIL: Optical Parameter Deck -->
-      <aside class="control-deck" aria-label="Nano Banana 3 撮影・生成パラメータ">
-        <!-- 1. Model & Task Mode Selector -->
+      <!-- LEFT RAIL: Minimal Optical Deck -->
+      <aside class="control-deck" aria-label="設定">
         <section class="deck-section">
           <div class="deck-section-head">
-            <h2 class="deck-title">モデル & 機能モード</h2>
+            <h2 class="deck-title">モデル</h2>
             <span class="mono-tag" id="deck-api-version-tag">v1beta</span>
           </div>
 
           <div class="field-block">
-            <label for="select-model" class="field-label">モデル選択</label>
+            <label for="select-model" class="visually-hidden">モデル</label>
             <select id="select-model" name="model" class="studio-select"></select>
-            <p class="field-hint" id="model-description-hint"></p>
           </div>
 
           <fieldset class="mode-fieldset">
-            <legend class="field-label">Nano Banana 3 全機能モード (7種)</legend>
+            <legend class="field-label">モード</legend>
             <div class="mode-grid" id="task-mode-grid"></div>
           </fieldset>
 
-          <!-- Conditional Mode Sub-controls -->
           <div class="mode-subpanel" id="subpanel-layer-decompose" hidden>
             <div class="field-inline">
-              <label for="input-layer-count" class="field-label">分解レイヤー数 (3〜6層)</label>
-              <output id="output-layer-count" class="mono-value">4 層</output>
+              <label for="input-layer-count" class="field-label">層数</label>
+              <output id="output-layer-count" class="mono-value">4</output>
             </div>
             <input type="range" id="input-layer-count" min="3" max="6" step="1" value="4" class="studio-range" />
-            <p class="field-hint">Layer 0は不透明背景、Layer 1以降は透過RGBA PNGとしてフルキャンバス出力します（<code>thinking_level="high"</code>自動適用）。</p>
           </div>
 
           <div class="mode-subpanel" id="subpanel-perception" hidden>
-            <label for="select-perception-preset" class="field-label">視覚認識マップ種別</label>
+            <label for="select-perception-preset" class="field-label">種別</label>
             <select id="select-perception-preset" class="studio-select">
-              <option value="segmentation">インスタンスセグメンテーション (Instance Segmentation)</option>
-              <option value="depth">単眼メトリック深度マップ (Metric Depth)</option>
-              <option value="normals">3Dサーフェス法線マップ (Surface Normals)</option>
+              <option value="segmentation">Segmentation</option>
+              <option value="depth">Depth</option>
+              <option value="normals">3D Normals</option>
             </select>
-            <p class="field-hint">劣化を防ぐため<code>image/png</code>（ロスレス）を自動強制します。</p>
           </div>
 
           <div class="mode-subpanel" id="subpanel-hard-mask" hidden>
-            <p class="field-hint">
-              参考画像バンクからベース画像を選び、内蔵マスクエディタで白（&gt;127）の編集領域を描画してください。黒領域は厳密に保護されます。
-            </p>
             <button type="button" class="btn-secondary btn-full" id="btn-open-mask-editor-deck">
-              内蔵ハードマスクエディタを開く
+              マスク描画
             </button>
           </div>
         </section>
 
-        <!-- 2. Optical Viewfinder & Resolution (1K / 2K / 4K / 8K) -->
         <section class="deck-section">
           <div class="deck-section-head">
-            <h2 class="deck-title">解像度 (最大8K) & 画角</h2>
+            <h2 class="deck-title">解像度</h2>
             <span class="mono-tag" id="viewfinder-mp-tag">66.6 MP</span>
           </div>
 
-          <!-- High-graphics live optical viewfinder canvas/SVG -->
-          <div class="viewfinder-stage" id="optical-viewfinder" aria-label="出力解像度とアスペクト比の光学プレビュー"></div>
+          <div class="viewfinder-stage" id="optical-viewfinder" aria-label="画角プレビュー"></div>
 
           <fieldset class="segmented-fieldset">
-            <legend class="field-label">出力解像度 (<code>image_size</code>)</legend>
+            <legend class="visually-hidden">解像度選択</legend>
             <div class="size-pills" id="size-selector-group">
               <label class="seg-pill" data-size-option="512" hidden>
                 <input type="radio" name="imageSize" value="512" />
@@ -211,146 +171,126 @@
               </label>
               <label class="seg-pill seg-pill-8k" data-size-option="8K">
                 <input type="radio" name="imageSize" value="8K" checked />
-                <span>8K ULTRA</span>
+                <span>8K</span>
               </label>
             </div>
           </fieldset>
 
           <div class="field-row-2">
             <div class="field-block">
-              <label for="select-aspect-ratio" class="field-label">アスペクト比</label>
+              <label for="select-aspect-ratio" class="field-label">比率</label>
               <select id="select-aspect-ratio" name="aspectRatio" class="studio-select"></select>
             </div>
             <div class="field-block">
-              <label for="select-mime-type" class="field-label">出力フォーマット</label>
+              <label for="select-mime-type" class="field-label">形式</label>
               <select id="select-mime-type" name="mimeType" class="studio-select">
-                <option value="image/png">PNG (ロスレス)</option>
-                <option value="image/jpeg">JPEG (高画質)</option>
+                <option value="image/png">PNG</option>
+                <option value="image/jpeg">JPEG</option>
               </select>
             </div>
           </div>
 
           <div class="field-row-2">
             <div class="field-block">
-              <label for="select-background" class="field-label">背景モード (<code>background</code>)</label>
+              <label for="select-background" class="field-label">背景</label>
               <select id="select-background" name="background" class="studio-select">
-                <option value="auto">Auto (自動)</option>
-                <option value="opaque">Opaque (不透明)</option>
-                <option value="transparent">Transparent (透過)</option>
+                <option value="auto">Auto</option>
+                <option value="opaque">Opaque</option>
+                <option value="transparent">Alpha</option>
               </select>
             </div>
             <div class="field-block">
-              <label for="select-thinking" class="field-label">思考レベル (<code>thinking</code>)</label>
+              <label for="select-thinking" class="field-label">思考</label>
               <select id="select-thinking" name="thinkingLevel" class="studio-select">
-                <option value="minimal">Minimal (高速)</option>
-                <option value="medium" selected>Medium (推奨)</option>
-                <option value="high">High (最高精度)</option>
+                <option value="minimal">Minimal</option>
+                <option value="medium" selected>Medium</option>
+                <option value="high">High</option>
               </select>
             </div>
           </div>
         </section>
 
-        <!-- 3. Grounding, Reasoning, Service Tier & Batch Execution Controls -->
         <section class="deck-section">
           <div class="deck-section-head">
-            <h2 class="deck-title">グラウンディング & バッチ設定</h2>
+            <h2 class="deck-title">制御</h2>
           </div>
 
-          <div class="toggle-stack">
-            <label class="studio-check">
+          <div class="toggle-pills">
+            <label class="toggle-chip">
               <input type="checkbox" id="check-web-search" />
-              <span class="check-body">
-                <strong>Google Web検索グラウンディング</strong>
-                <small>最新ニュース・天気・現実世界の情報を反映</small>
-              </span>
+              <span>Web検索</span>
             </label>
-
-            <label class="studio-check">
+            <label class="toggle-chip">
               <input type="checkbox" id="check-image-search" />
-              <span class="check-body">
-                <strong>Google 画像検索グラウンディング</strong>
-                <small>Web上の参照画像を視覚コンテキストとして利用</small>
-              </span>
+              <span>画像検索</span>
             </label>
-
-            <label class="studio-check">
+            <label class="toggle-chip">
               <input type="checkbox" id="check-include-text" checked />
-              <span class="check-body">
-                <strong>テキスト解説 & 思考サマリー取得</strong>
-                <small><code>response_modalities: ["text", "image"]</code></small>
-              </span>
+              <span>テキスト</span>
             </label>
           </div>
 
           <div class="field-row-2">
             <div class="field-block">
               <div class="field-inline">
-                <label for="input-concurrency" class="field-label">並列実行数</label>
-                <output id="output-concurrency" class="mono-value">3 並列</output>
+                <label for="input-concurrency" class="field-label">並列</label>
+                <output id="output-concurrency" class="mono-value">3</output>
               </div>
               <input type="range" id="input-concurrency" min="1" max="8" step="1" value="3" class="studio-range" />
             </div>
 
             <div class="field-block">
-              <label for="select-service-tier" class="field-label">サービスティア</label>
+              <label for="select-service-tier" class="field-label">Tier</label>
               <select id="select-service-tier" class="studio-select">
-                <option value="standard">Standard (通常)</option>
-                <option value="flex">Flex (低コスト・オフピーク)</option>
-                <option value="priority">Priority (優先処理)</option>
+                <option value="standard">Standard</option>
+                <option value="flex">Flex</option>
+                <option value="priority">Priority</option>
               </select>
             </div>
           </div>
 
           <div class="field-row-2">
             <div class="field-block">
-              <label for="input-seed" class="field-label">Seed (再現性・任意)</label>
+              <label for="input-seed" class="field-label">Seed</label>
               <input
                 type="text"
                 inputmode="numeric"
                 pattern="[0-9]*"
                 id="input-seed"
                 class="studio-input"
-                placeholder="ランダム (空欄)"
+                placeholder="Auto"
               />
             </div>
             <div class="field-block field-align-end">
-              <label class="studio-check studio-check-compact">
+              <label class="toggle-chip toggle-chip-full">
                 <input type="checkbox" id="check-auto-seed" />
-                <span class="check-body">
-                  <strong>バッチ連番Seed</strong>
-                  <small>項目ごとに +1</small>
-                </span>
+                <span>連番 +1</span>
               </label>
             </div>
           </div>
 
           <details class="advanced-disclosure">
-            <summary>エキスパート設定（System Instruction・動画参照・人物制御・安全設定）</summary>
+            <summary>詳細</summary>
             <div class="advanced-body">
               <div class="field-block">
-                <label for="textarea-system-instruction" class="field-label">System Instruction (全バッチ共通ディレクション)</label>
-                <textarea
-                  id="textarea-system-instruction"
-                  class="studio-textarea"
-                  rows="3"
-                  placeholder="例: Maintain consistent warm editorial lighting, Hasselblad color science, razor-sharp optical micro-contrast..."
-                ></textarea>
+                <label for="textarea-system-instruction" class="field-label">System</label>
+                <textarea id="textarea-system-instruction" class="studio-textarea" rows="2" placeholder="System instruction"></textarea>
               </div>
 
               <div class="field-row-2">
                 <div class="field-block">
-                  <label for="select-person-gen" class="field-label">人物生成制御</label>
+                  <label for="select-person-gen" class="field-label">人物</label>
                   <select id="select-person-gen" class="studio-select">
-                    <option value="default">デフォルト</option>
+                    <option value="default">Default</option>
                     <option value="allow_all">allow_all</option>
                     <option value="allow_adult">allow_adult</option>
                     <option value="allow_none">allow_none</option>
                   </select>
                 </div>
                 <div class="field-block">
-                  <label for="select-prominent-people" class="field-label">著名人生成</label>
+                  <label for="select-prominent-people" class="field-label">著名人</label>
                   <select id="select-prominent-people" class="studio-select">
-                    <option value="default">デフォルト</option>
+                    <option value="default">Default</option>
                     <option value="allow">allow</option>
                     <option value="block">block</option>
                   </select>
@@ -358,12 +298,12 @@
               </div>
 
               <div class="field-block">
-                <label for="input-video-ref" class="field-label">動画 / YouTube URL 参照 (NB 2.1 / 3.1 Lite対応)</label>
+                <label for="input-video-ref" class="field-label">動画 URL</label>
                 <input
                   type="url"
                   id="input-video-ref"
                   class="studio-input"
-                  placeholder="https://www.youtube.com/watch?v=..."
+                  placeholder="https://..."
                   autocorrect="off"
                   autocapitalize="none"
                   spellcheck="false"
@@ -372,17 +312,17 @@
 
               <div class="field-row-2">
                 <div class="field-block">
-                  <label for="input-timeout" class="field-label">タイムアウト (秒 · 8Kは300+推奨)</label>
+                  <label for="input-timeout" class="field-label">Timeout (s)</label>
                   <input type="text" inputmode="numeric" id="input-timeout" class="studio-input" value="360" />
                 </div>
                 <div class="field-block">
-                  <label for="input-alpha-threshold" class="field-label">透過アルファ閾値 (0–64)</label>
+                  <label for="input-alpha-threshold" class="field-label">Alpha閾値</label>
                   <input type="text" inputmode="numeric" id="input-alpha-threshold" class="studio-input" value="16" />
                 </div>
               </div>
 
-              <button type="button" class="btn-secondary btn-full" id="btn-open-safety-from-deck">
-                安全性フィルタ (9カテゴリ)・APIキー・ラベル詳細設定
+              <button type="button" class="btn-secondary btn-full btn-sm" id="btn-open-safety-from-deck">
+                安全設定 · API
               </button>
             </div>
           </details>
@@ -391,34 +331,30 @@
 
       <!-- RIGHT MAIN WORKSTAGE -->
       <div class="studio-stage">
-        <!-- Reference Media Bank (Up to 14 Images + Direct Batch Drop) -->
+        <!-- Reference Media Bank -->
         <section class="stage-panel reference-bank-panel" aria-labelledby="ref-bank-heading">
           <div class="panel-header">
-            <div>
-              <h2 id="ref-bank-heading" class="panel-title">参考画像バンク（最大14枚・ドラッグ＆ドロップ対応）</h2>
-              <p class="panel-subtitle">キャラクター一貫性・オブジェクト忠実度・スタイル参照・アップスケール入力・ハードマスク対象画像を管理</p>
+            <div class="panel-title-row">
+              <h2 id="ref-bank-heading" class="panel-title">参考画像</h2>
+              <span class="counter-pill" id="ref-bank-counter">0 / 14</span>
             </div>
             <div class="panel-actions">
-              <span class="counter-pill" id="ref-bank-counter">0 / 14</span>
-              <button type="button" class="btn-ghost btn-sm" id="btn-load-sample-refs">サンプル画像を追加</button>
-              <button type="button" class="btn-ghost btn-sm" id="btn-refs-to-batch" title="バンク内の全画像を1枚1ジョブとしてバッチキューへ展開">画像ごとにキュー展開</button>
-              <button type="button" class="btn-ghost btn-sm" id="btn-clear-refs">全クリア</button>
+              <button type="button" class="btn-ghost btn-sm" id="btn-load-sample-refs">サンプル</button>
+              <button type="button" class="btn-ghost btn-sm" id="btn-refs-to-batch">一括展開</button>
+              <button type="button" class="btn-ghost btn-sm" id="btn-clear-refs">クリア</button>
             </div>
           </div>
 
           <div class="ref-dropzone" id="ref-dropzone">
             <input type="file" id="input-ref-files" accept="image/*" multiple class="visually-hidden" />
             <div class="ref-dropzone-empty" id="ref-dropzone-empty">
-              <svg aria-hidden="true" viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.5">
+              <svg aria-hidden="true" viewBox="0 0 28 28" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5">
                 <rect x="3" y="5" width="22" height="18" rx="3" />
                 <circle cx="10" cy="11.5" r="2" />
                 <path d="M4 20l6-5.5 4.5 4 4-3.5L24 20" />
               </svg>
-              <div class="dropzone-copy">
-                <strong>参考画像をここにドロップ（PNG / JPEG / WebP · 最大14枚）</strong>
-                <span>クリックまたはペースト（Ctrl+V）でも添付可能。8Kアップスケール・透過切り抜き・マスク編集・スタイル合成にそのまま利用できます。</span>
-              </div>
-              <label for="input-ref-files" class="btn-secondary btn-sm">ファイルを選択</label>
+              <span class="dropzone-minimal-label">ドロップ / 貼付</span>
+              <label for="input-ref-files" class="btn-secondary btn-sm">選択</label>
             </div>
             <div class="ref-strip" id="ref-strip" hidden></div>
           </div>
@@ -426,117 +362,98 @@
 
         <!-- VIEW 1: LIVE PARALLEL BATCH QUEUE -->
         <section class="stage-view" id="view-live-queue" aria-labelledby="queue-heading">
-          <!-- Prompt Composer & Quick Matrix Bar -->
           <div class="stage-panel composer-panel">
             <div class="panel-header">
-              <div>
-                <h2 id="queue-heading" class="panel-title">バッチプロンプト作成 & マトリクス展開</h2>
-                <p class="panel-subtitle"><code>{選択肢A, 選択肢B}</code> 記法で組み合わせを一括展開、または1行ずつバッチキューへ追加できます</p>
-              </div>
+              <h2 id="queue-heading" class="panel-title">プロンプト</h2>
               <div class="panel-actions">
-                <button type="button" class="btn-ghost btn-sm" id="btn-open-bulk-import">CSV / JSONL / 複数行インポート</button>
+                <div class="template-chips" id="prompt-template-chips" aria-label="プリセット"></div>
+                <button type="button" class="btn-ghost btn-sm" id="btn-open-bulk-import">インポート</button>
               </div>
             </div>
 
-            <div class="template-chips" id="prompt-template-chips" aria-label="プロンプトプリセット"></div>
-
             <form id="composer-form" class="composer-form" novalidate>
               <div class="composer-input-wrap">
-                <label for="composer-prompt" class="visually-hidden">画像生成プロンプト</label>
+                <label for="composer-prompt" class="visually-hidden">プロンプト</label>
                 <textarea
                   id="composer-prompt"
                   name="prompt"
                   class="composer-textarea"
                   rows="3"
-                  placeholder="例: Ultra-detailed 8K editorial photograph of a {charred cedar, travertine stone} pavilion over a {misty alpine lake, bamboo garden} at golden hour, Hasselblad optics..."
+                  placeholder="プロンプト ({A, B})"
                 ></textarea>
                 <div class="composer-footer">
                   <div class="composer-meta">
-                    <span class="matrix-preview-badge" id="matrix-preview-badge">1 ジョブ</span>
+                    <span class="matrix-preview-badge" id="matrix-preview-badge">1</span>
                     <label class="inline-check">
                       <input type="checkbox" id="composer-attach-global-refs" checked />
-                      <span>参考画像バンクを自動添付</span>
+                      <span>参照添付</span>
                     </label>
                   </div>
                   <div class="composer-buttons">
-                    <button type="button" class="btn-secondary" id="btn-add-to-queue">キューに追加</button>
-                    <button type="submit" class="btn-primary" id="btn-add-and-run">追加してすぐバッチ開始</button>
+                    <button type="button" class="btn-secondary" id="btn-add-to-queue">追加</button>
+                    <button type="submit" class="btn-primary" id="btn-add-and-run">実行</button>
                   </div>
                 </div>
               </div>
             </form>
           </div>
 
-          <!-- Active Batch Control Bar + Queue List -->
           <div class="stage-panel queue-panel">
             <div class="queue-toolbar">
               <div class="queue-progress-summary">
                 <div class="queue-progress-head">
-                  <strong id="queue-status-headline">バッチキュー待機中</strong>
-                  <span class="mono-value" id="queue-stats-readout">0 / 0 完了</span>
+                  <strong id="queue-status-headline">キュー</strong>
+                  <span class="mono-value" id="queue-stats-readout">0 / 0</span>
                 </div>
                 <progress id="batch-progress-bar" class="studio-progress" value="0" max="100"></progress>
               </div>
 
               <div class="queue-controls">
-                <button type="button" class="btn-primary" id="btn-run-batch">
-                  <svg aria-hidden="true" viewBox="0 0 20 20" width="15" height="15" fill="currentColor">
+                <button type="button" class="btn-primary btn-sm" id="btn-run-batch">
+                  <svg aria-hidden="true" viewBox="0 0 20 20" width="13" height="13" fill="currentColor">
                     <polygon points="5,3.5 16.5,10 5,16.5" />
                   </svg>
-                  <span>一括バッチ実行</span>
+                  <span>実行</span>
                 </button>
-                <button type="button" class="btn-secondary" id="btn-pause-batch" hidden>一時停止</button>
-                <button type="button" class="btn-danger-ghost" id="btn-cancel-batch" hidden>停止</button>
-                <button type="button" class="btn-secondary" id="btn-send-to-async" title="現在のキューを公式Gemini Async Batch API (24h・高レート制限) へ送信">
-                  公式Batch APIへ送信
-                </button>
-                <button type="button" class="btn-ghost btn-sm" id="btn-retry-failed" hidden>失敗のみ再実行</button>
-                <button type="button" class="btn-ghost btn-sm" id="btn-clear-queue">キュー空にする</button>
+                <button type="button" class="btn-secondary btn-sm" id="btn-pause-batch" hidden>一時停止</button>
+                <button type="button" class="btn-danger-ghost btn-sm" id="btn-cancel-batch" hidden>停止</button>
+                <button type="button" class="btn-secondary btn-sm" id="btn-send-to-async">Batch API</button>
+                <button type="button" class="btn-ghost btn-sm" id="btn-retry-failed" hidden>再実行</button>
+                <button type="button" class="btn-ghost btn-sm" id="btn-clear-queue">クリア</button>
               </div>
             </div>
 
             <div class="validation-banner" id="queue-validation-banner" role="status" hidden></div>
-
             <div class="queue-list" id="batch-queue-list"></div>
           </div>
         </section>
 
-        <!-- VIEW 2: OFFICIAL GEMINI ASYNC BATCH API (24h / 50% Cost / JSONL Files API) -->
+        <!-- VIEW 2: OFFICIAL GEMINI ASYNC BATCH API -->
         <section class="stage-view" id="view-async-batch" aria-labelledby="async-batch-heading" hidden>
           <div class="stage-panel">
             <div class="panel-header">
-              <div>
-                <h2 id="async-batch-heading" class="panel-title">公式 Gemini Async Batch API（24hターンアラウンド・高レート制限）</h2>
-                <p class="panel-subtitle">
-                  <code>POST /v1beta/models/{model}:batchGenerateContent</code> と Files API（自動JSONLアップロード）により、大規模8K画像生成バッチをサーバー側で非同期処理します。
-                </p>
-              </div>
+              <h2 id="async-batch-heading" class="panel-title">Batch API</h2>
               <div class="panel-actions">
-                <button type="button" class="btn-secondary btn-sm" id="btn-refresh-async-jobs">サーバーから一覧取得</button>
+                <button type="button" class="btn-secondary btn-sm" id="btn-refresh-async-jobs">同期</button>
               </div>
             </div>
 
             <form id="async-submit-form" class="async-submit-grid">
               <div class="field-block">
-                <label for="input-async-display-name" class="field-label">ジョブ表示名 (<code>display_name</code>)</label>
-                <input
-                  type="text"
-                  id="input-async-display-name"
-                  class="studio-input"
-                  placeholder="nb3-8k-campaign-batch"
-                />
+                <label for="input-async-display-name" class="field-label">ジョブ名</label>
+                <input type="text" id="input-async-display-name" class="studio-input" placeholder="nb3-batch" />
               </div>
               <div class="field-block">
-                <label for="select-async-transport" class="field-label">送信方式</label>
+                <label for="select-async-transport" class="field-label">方式</label>
                 <select id="select-async-transport" class="studio-select">
-                  <option value="auto">自動判定（18MB以下はインライン / 超過時はFiles API JSONL）</option>
-                  <option value="inline">インラインリクエスト (&lt;20MB)</option>
-                  <option value="file">Files API JSONLアップロード (大規模・最大2GB)</option>
+                  <option value="auto">Auto</option>
+                  <option value="inline">Inline (&lt;20MB)</option>
+                  <option value="file">Files JSONL</option>
                 </select>
               </div>
               <div class="field-block field-align-end">
                 <button type="submit" class="btn-primary btn-full" id="btn-submit-async-job">
-                  現在のキュー (<span id="async-queue-badge">0</span>件) を非同期ジョブ投入
+                  送信 (<span id="async-queue-badge">0</span>)
                 </button>
               </div>
             </form>
@@ -549,22 +466,19 @@
         <section class="stage-view" id="view-gallery" aria-labelledby="gallery-heading" hidden>
           <div class="stage-panel">
             <div class="panel-header">
-              <div>
-                <h2 id="gallery-heading" class="panel-title">8K 出力ギャラリー & アセット管理（IndexedDB永続化）</h2>
-                <p class="panel-subtitle">クリックで400%光学ルーペ・前後比較スライダー・透過アルファ編集・レイヤー/SVGインスペクタを開きます</p>
-              </div>
+              <h2 id="gallery-heading" class="panel-title">ギャラリー</h2>
               <div class="panel-actions">
                 <search class="gallery-search">
-                  <label for="gallery-filter-input" class="visually-hidden">ギャラリーを検索</label>
+                  <label for="gallery-filter-input" class="visually-hidden">検索</label>
                   <input
                     type="search"
                     id="gallery-filter-input"
                     class="studio-input studio-input-sm"
-                    placeholder="プロンプト・解像度・モードで絞込..."
+                    placeholder="検索..."
                   />
                 </search>
-                <button type="button" class="btn-primary btn-sm" id="btn-export-zip">ZIP一括ダウンロード</button>
-                <button type="button" class="btn-ghost btn-sm" id="btn-clear-gallery">履歴クリア</button>
+                <button type="button" class="btn-primary btn-sm" id="btn-export-zip">ZIP</button>
+                <button type="button" class="btn-ghost btn-sm" id="btn-clear-gallery">クリア</button>
               </div>
             </div>
 
@@ -575,26 +489,20 @@
     </main>
 
     <footer class="studio-footer">
-      <div class="footer-left">
-        <span>NANO BANANA 3 BATCH STUDIO</span>
-        <span aria-hidden="true">·</span>
-        <span>Built on Official <code>@google/genai</code> Interactions <code>v1beta</code> &amp; Gemini Batch API</span>
-      </div>
-      <div class="footer-right">
-        <span>APIキーはブラウザ内のみで使用され、第三者サーバーへは一切送信されません（Google API直結）</span>
-      </div>
+      <span>NANO BANANA 3 · v1beta</span>
+      <span>Client-Direct API</span>
     </footer>
 
     <!-- =========================================================
-         NATIVE TOP-LAYER MODAL DIALOGS (Modern Web Guidance)
+         NATIVE TOP-LAYER MODAL DIALOGS
          ========================================================= -->
 
-    <!-- 1. 8K Optical Loupe & Layer/SVG/Compare Inspector Dialog -->
+    <!-- 1. 8K Optical Loupe Inspector -->
     <dialog id="inspector-dialog" class="studio-dialog dialog-xl" closedby="any" aria-labelledby="inspector-title">
       <div class="dialog-shell inspector-shell">
         <div class="dialog-head">
           <div class="inspector-title-group">
-            <h1 id="inspector-title" class="dialog-heading">8K インスペクタ</h1>
+            <h1 id="inspector-title" class="dialog-heading">8K</h1>
             <div class="inspector-badges" id="inspector-badges"></div>
           </div>
           <div class="inspector-head-actions">
@@ -602,8 +510,8 @@
             <span class="mono-value" id="inspector-zoom-label">100%</span>
             <button type="button" class="btn-ghost btn-sm" id="btn-inspector-zoom-in" aria-label="拡大">＋</button>
             <button type="button" class="btn-ghost btn-sm" id="btn-inspector-zoom-reset">Fit</button>
-            <button type="button" class="btn-secondary btn-sm" id="btn-inspector-download">ダウンロード</button>
-            <button type="button" class="btn-icon" id="btn-close-inspector" aria-label="インスペクタを閉じる" autofocus>
+            <button type="button" class="btn-secondary btn-sm" id="btn-inspector-download">保存</button>
+            <button type="button" class="btn-icon" id="btn-close-inspector" aria-label="閉じる" autofocus>
               <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
                 <line x1="5" y1="5" x2="15" y2="15" />
                 <line x1="15" y1="5" x2="5" y2="15" />
@@ -615,16 +523,16 @@
         <div class="inspector-body">
           <div class="inspector-viewport-col">
             <div class="inspector-toolbar">
-              <div class="backdrop-switcher" role="group" aria-label="プレビュー背景切替">
-                <button type="button" class="chip-btn is-active" data-backdrop="checker">透過チェッカー</button>
-                <button type="button" class="chip-btn" data-backdrop="dark">ダーク</button>
-                <button type="button" class="chip-btn" data-backdrop="light">ライト</button>
-                <button type="button" class="chip-btn" data-backdrop="compare" id="btn-inspector-compare" hidden>前後比較スライダー</button>
+              <div class="backdrop-switcher" role="group" aria-label="背景">
+                <button type="button" class="chip-btn is-active" data-backdrop="checker">透過</button>
+                <button type="button" class="chip-btn" data-backdrop="dark">黒</button>
+                <button type="button" class="chip-btn" data-backdrop="light">白</button>
+                <button type="button" class="chip-btn" data-backdrop="compare" id="btn-inspector-compare" hidden>比較</button>
               </div>
               <div class="inspector-tools-right">
-                <button type="button" class="chip-btn" id="btn-inspector-alpha-clean" hidden>アルファノイズ除去 (&lt;16)</button>
-                <button type="button" class="chip-btn" id="btn-inspector-use-as-ref">参考画像バンクへ送る</button>
-                <button type="button" class="chip-btn" id="btn-inspector-send-mask">ハードマスク編集へ</button>
+                <button type="button" class="chip-btn" id="btn-inspector-alpha-clean" hidden>α除去</button>
+                <button type="button" class="chip-btn" id="btn-inspector-use-as-ref">参照へ</button>
+                <button type="button" class="chip-btn" id="btn-inspector-send-mask">マスク</button>
               </div>
             </div>
 
@@ -632,63 +540,57 @@
               <div class="inspector-pan-surface" id="inspector-pan-surface"></div>
               <div class="compare-overlay" id="inspector-compare-overlay" hidden>
                 <div class="compare-before-wrap" id="compare-before-wrap">
-                  <img id="compare-before-img" alt="比較元の参考画像" />
+                  <img id="compare-before-img" alt="比較元" />
                 </div>
                 <div class="compare-divider" id="compare-divider"></div>
-                <label for="compare-slider" class="visually-hidden">前後比較スライダー</label>
+                <label for="compare-slider" class="visually-hidden">比較</label>
                 <input type="range" id="compare-slider" min="0" max="100" value="50" class="compare-range" />
               </div>
             </div>
 
-            <!-- Multi-output / Layer strip -->
             <div class="inspector-layer-strip" id="inspector-layer-strip" hidden></div>
           </div>
 
-          <aside class="inspector-meta-col" aria-label="生成メタデータとマルチターン編集">
+          <aside class="inspector-meta-col" aria-label="詳細">
             <div class="meta-block">
-              <h2 class="meta-label">プロンプト</h2>
+              <h2 class="meta-label">Prompt</h2>
               <p class="meta-prompt" id="inspector-prompt"></p>
             </div>
 
             <div class="meta-block" id="inspector-followup-block">
-              <h2 class="meta-label">マルチターン追加編集 (<code>previous_interaction_id</code>)</h2>
+              <h2 class="meta-label">追加編集</h2>
               <form id="inspector-followup-form" class="followup-form">
-                <label for="inspector-followup-input" class="visually-hidden">追加の編集指示</label>
-                <textarea
-                  id="inspector-followup-input"
-                  class="studio-textarea"
-                  rows="2"
-                  placeholder="例: 空を深い夕焼けに変更し、右下に暖かいランタンの光を追加..."
-                ></textarea>
-                <button type="submit" class="btn-primary btn-sm btn-full">この結果を起点にバッチキューへ追加</button>
+                <label for="inspector-followup-input" class="visually-hidden">追加編集</label>
+                <textarea id="inspector-followup-input" class="studio-textarea" rows="2" placeholder="追加指示..."></textarea>
+                <button type="submit" class="btn-primary btn-sm btn-full">キュー追加</button>
               </form>
             </div>
 
             <div class="meta-block" id="inspector-svg-layers-block" hidden>
-              <h2 class="meta-label">SVG レイヤー構造 (<code>&lt;g&gt; / &lt;text&gt;</code>)</h2>
+              <h2 class="meta-label">SVG Layers</h2>
               <ul class="svg-layer-list" id="inspector-svg-layers"></ul>
             </div>
 
             <div class="meta-block" id="inspector-text-block" hidden>
-              <h2 class="meta-label">モデル出力テキスト</h2>
+              <h2 class="meta-label">Text</h2>
               <div class="meta-text-box" id="inspector-text-output"></div>
             </div>
 
             <div class="meta-block" id="inspector-thought-block" hidden>
-              <h2 class="meta-label">思考サマリー (Thought Process)</h2>
+              <h2 class="meta-label">Thought</h2>
               <div class="meta-text-box meta-thought" id="inspector-thought-output"></div>
             </div>
 
             <div class="meta-block" id="inspector-grounding-block" hidden>
-              <h2 class="meta-label">Google Search グラウンディング根拠</h2>
+              <h2 class="meta-label">Search</h2>
               <div id="inspector-grounding-content"></div>
             </div>
 
             <div class="meta-block">
-              <h2 class="meta-label">テレメトリ & リクエストJSON</h2>
+              <h2 class="meta-label">Info</h2>
               <dl class="telemetry-dl" id="inspector-telemetry"></dl>
               <details class="json-disclosure">
-                <summary>Raw Interactions Payload JSON</summary>
+                <summary>JSON</summary>
                 <pre class="code-pre" id="inspector-raw-json"></pre>
               </details>
             </div>
@@ -697,15 +599,12 @@
       </div>
     </dialog>
 
-    <!-- 2. Hard-Mask Precision Canvas Painter Dialog -->
+    <!-- 2. Hard-Mask Painter -->
     <dialog id="mask-dialog" class="studio-dialog dialog-lg" closedby="any" aria-labelledby="mask-dialog-title">
       <div class="dialog-shell">
         <div class="dialog-head">
-          <div>
-            <h1 id="mask-dialog-title" class="dialog-heading">ハードマスク精密エディタ（Nano Banana 3 <code>image_metadata</code>）</h1>
-            <p class="dialog-sub">白（&gt;127）で塗った領域のみを編集し、黒領域をピクセル単位で保護します。出力マスクはベース画像と同解像度のロスレスPNGになります。</p>
-          </div>
-          <button type="button" class="btn-icon" id="btn-close-mask-dialog" aria-label="マスクエディタを閉じる">
+          <h1 id="mask-dialog-title" class="dialog-heading">ハードマスク</h1>
+          <button type="button" class="btn-icon" id="btn-close-mask-dialog" aria-label="閉じる">
             <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
               <line x1="5" y1="5" x2="15" y2="15" />
               <line x1="15" y1="5" x2="5" y2="15" />
@@ -716,55 +615,50 @@
         <div class="mask-editor-body">
           <div class="mask-toolbar">
             <div class="mask-tool-group">
-              <label for="select-mask-base" class="field-label">ベース画像</label>
+              <label for="select-mask-base" class="visually-hidden">ベース画像</label>
               <select id="select-mask-base" class="studio-select studio-select-sm"></select>
             </div>
 
-            <div class="mask-tool-group" role="group" aria-label="描画ツール">
-              <button type="button" class="chip-btn is-active" data-mask-tool="brush" id="mask-tool-brush">ブラシ (編集領域)</button>
-              <button type="button" class="chip-btn" data-mask-tool="eraser" id="mask-tool-eraser">消しゴム (保護)</button>
-              <button type="button" class="chip-btn" data-mask-tool="rect" id="mask-tool-rect">矩形選択</button>
+            <div class="mask-tool-group" role="group" aria-label="ツール">
+              <button type="button" class="chip-btn is-active" data-mask-tool="brush" id="mask-tool-brush">ブラシ</button>
+              <button type="button" class="chip-btn" data-mask-tool="eraser" id="mask-tool-eraser">消しゴム</button>
+              <button type="button" class="chip-btn" data-mask-tool="rect" id="mask-tool-rect">矩形</button>
             </div>
 
             <div class="mask-tool-group">
-              <label for="input-mask-brush" class="field-label">ブラシ径: <output id="output-mask-brush">48px</output></label>
+              <label for="input-mask-brush" class="field-label"><output id="output-mask-brush">48px</output></label>
               <input type="range" id="input-mask-brush" min="6" max="180" value="48" class="studio-range" />
             </div>
 
             <div class="mask-tool-group">
-              <button type="button" class="btn-ghost btn-sm" id="btn-mask-undo">元に戻す</button>
+              <button type="button" class="btn-ghost btn-sm" id="btn-mask-undo">戻す</button>
               <button type="button" class="btn-ghost btn-sm" id="btn-mask-invert">反転</button>
-              <button type="button" class="btn-ghost btn-sm" id="btn-mask-clear">全クリア</button>
+              <button type="button" class="btn-ghost btn-sm" id="btn-mask-clear">消去</button>
             </div>
           </div>
 
           <div class="mask-canvas-container" id="mask-canvas-container">
             <canvas id="mask-preview-canvas"></canvas>
-            <div class="mask-empty-notice" id="mask-empty-notice" hidden>
-              先に「参考画像バンク」にベース画像を1枚以上アップロードしてください。
-            </div>
+            <div class="mask-empty-notice" id="mask-empty-notice" hidden>参考画像を追加してください</div>
           </div>
 
           <div class="mask-footer">
             <span class="mono-value" id="mask-dimensions-readout">—</span>
             <div class="dialog-footer-actions">
-              <button type="button" class="btn-ghost" id="btn-mask-cancel">キャンセル</button>
-              <button type="button" class="btn-primary" id="btn-mask-save">マスクを確定してバッチに適用</button>
+              <button type="button" class="btn-ghost" id="btn-mask-cancel">閉じる</button>
+              <button type="button" class="btn-primary" id="btn-mask-save">適用</button>
             </div>
           </div>
         </div>
       </div>
     </dialog>
 
-    <!-- 3. API Key, Safety Settings & Labels Dialog -->
+    <!-- 3. API Key & Safety Settings -->
     <dialog id="api-settings-dialog" class="studio-dialog dialog-md" closedby="any" aria-labelledby="api-dialog-title">
       <div class="dialog-shell">
         <div class="dialog-head">
-          <div>
-            <h1 id="api-dialog-title" class="dialog-heading">Google AI Studio APIキー & 高度設定</h1>
-            <p class="dialog-sub">Gemini Studio で発行したAPIキーを入力してください。Nano Banana 3（8K/透過/アップスケール/SVG）はPaid Tierキーが必要です。</p>
-          </div>
-          <button type="button" class="btn-icon" id="btn-close-api-dialog" aria-label="設定ダイアログを閉じる">
+          <h1 id="api-dialog-title" class="dialog-heading">API設定</h1>
+          <button type="button" class="btn-icon" id="btn-close-api-dialog" aria-label="閉じる">
             <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
               <line x1="5" y1="5" x2="15" y2="15" />
               <line x1="15" y1="5" x2="5" y2="15" />
@@ -774,7 +668,10 @@
 
         <form id="api-settings-form" class="dialog-form">
           <div class="field-block">
-            <label for="input-api-key" class="field-label">Gemini Studio API Key</label>
+            <div class="field-inline">
+              <label for="input-api-key" class="field-label">Gemini Studio API Key</label>
+              <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="mono-link">キー取得 ↗</a>
+            </div>
             <div class="password-field-wrap">
               <input
                 type="password"
@@ -786,33 +683,17 @@
                 autocorrect="off"
                 autocapitalize="none"
                 spellcheck="false"
-                aria-describedby="api-key-help"
               />
-              <button
-                type="button"
-                class="btn-ghost btn-sm"
-                id="btn-toggle-key-visibility"
-                aria-pressed="false"
-                aria-label="APIキーを表示"
-              >
-                表示
-              </button>
+              <button type="button" class="btn-ghost btn-sm" id="btn-toggle-key-visibility" aria-pressed="false">表示</button>
             </div>
-            <p class="field-hint" id="api-key-help">
-              キーは Google API (<code>generativelanguage.googleapis.com</code>) へ直接送信されます。
-              <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studioでキーを取得 ↗</a>
-            </p>
           </div>
 
           <div class="field-row-between">
-            <label class="studio-check studio-check-compact">
+            <label class="inline-check">
               <input type="checkbox" id="check-persist-key" />
-              <span class="check-body">
-                <strong>このブラウザに保存する (localStorage)</strong>
-                <small>OFFの場合はタブを閉じると消去されます (sessionStorage)</small>
-              </span>
+              <span>ブラウザに保存</span>
             </label>
-            <button type="button" class="btn-secondary btn-sm" id="btn-verify-api-key">接続テスト</button>
+            <button type="button" class="btn-secondary btn-sm" id="btn-verify-api-key">接続確認</button>
           </div>
 
           <div class="verify-status-box" id="api-verify-result" role="status" hidden></div>
@@ -821,58 +702,52 @@
 
           <div class="field-row-2">
             <div class="field-block">
-              <label for="select-api-version" class="field-label">API バージョン</label>
+              <label for="select-api-version" class="field-label">API</label>
               <select id="select-api-version" class="studio-select">
-                <option value="v1beta">v1beta (推奨: 8K / 透過 / SVG / マスク / Batch API全対応)</option>
-                <option value="v1">v1 (安定版: 1K–4K基本生成のみ · beta機能時は自動v1beta)</option>
+                <option value="v1beta">v1beta</option>
+                <option value="v1">v1</option>
               </select>
             </div>
             <div class="field-block">
-              <label for="input-max-retries" class="field-label">429/503 自動リトライ回数</label>
+              <label for="input-max-retries" class="field-label">リトライ</label>
               <input type="text" inputmode="numeric" id="input-max-retries" class="studio-input" value="2" />
             </div>
           </div>
 
-          <label class="studio-check studio-check-compact">
+          <label class="inline-check">
             <input type="checkbox" id="check-store-interactions" checked />
-            <span class="check-body">
-              <strong>サーバー履歴保存 (<code>store: true</code>)</strong>
-              <small>ONにすると結果からのマルチターン追加編集 (<code>previous_interaction_id</code>) が利用可能</small>
-            </span>
+            <span>サーバー履歴保存 (<code>store</code>)</span>
           </label>
 
           <hr class="studio-divider" />
 
           <fieldset class="safety-fieldset">
-            <legend class="field-label">安全性フィルタ (<code>safety_settings</code> · 9カテゴリ)</legend>
+            <legend class="field-label">安全設定</legend>
             <div class="safety-grid" id="safety-settings-grid"></div>
           </fieldset>
 
           <div class="field-block">
             <div class="field-inline">
-              <label class="field-label">カスタムラベル (<code>labels</code> · 課金/監査タグ)</label>
-              <button type="button" class="btn-ghost btn-sm" id="btn-add-label">＋ ラベル追加</button>
+              <label class="field-label">ラベル</label>
+              <button type="button" class="btn-ghost btn-sm" id="btn-add-label">＋</button>
             </div>
             <div class="labels-list" id="labels-list"></div>
           </div>
 
           <div class="dialog-footer-actions">
-            <button type="button" class="btn-ghost" id="btn-cancel-api-dialog">キャンセル</button>
-            <button type="submit" class="btn-primary">設定を保存</button>
+            <button type="button" class="btn-ghost" id="btn-cancel-api-dialog">閉じる</button>
+            <button type="submit" class="btn-primary">保存</button>
           </div>
         </form>
       </div>
     </dialog>
 
-    <!-- 4. Bulk Import & Prompt Matrix Modal -->
+    <!-- 4. Bulk Import Modal -->
     <dialog id="bulk-import-dialog" class="studio-dialog dialog-md" closedby="any" aria-labelledby="bulk-dialog-title">
       <div class="dialog-shell">
         <div class="dialog-head">
-          <div>
-            <h1 id="bulk-dialog-title" class="dialog-heading">バッチ一括インポート（テキスト / CSV / JSON / JSONL）</h1>
-            <p class="dialog-sub">1行1プロンプト、`タイトル :: プロンプト`、CSV（<code>title,prompt,aspect_ratio,image_size</code>）、またはJSONL形式に対応</p>
-          </div>
-          <button type="button" class="btn-icon" id="btn-close-bulk-dialog" aria-label="インポートダイアログを閉じる">
+          <h1 id="bulk-dialog-title" class="dialog-heading">一括インポート</h1>
+          <button type="button" class="btn-icon" id="btn-close-bulk-dialog" aria-label="閉じる">
             <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
               <line x1="5" y1="5" x2="15" y2="15" />
               <line x1="15" y1="5" x2="5" y2="15" />
@@ -882,36 +757,33 @@
 
         <form id="bulk-import-form" class="dialog-form">
           <div class="field-row-between">
-            <label for="textarea-bulk-import" class="field-label">インポートデータ</label>
-            <label for="input-bulk-file" class="btn-ghost btn-sm file-btn-label">ファイル読込 (.txt/.csv/.jsonl)</label>
+            <label for="textarea-bulk-import" class="field-label">TXT / CSV / JSONL</label>
+            <label for="input-bulk-file" class="btn-ghost btn-sm">ファイル</label>
             <input type="file" id="input-bulk-file" accept=".txt,.csv,.tsv,.json,.jsonl" class="visually-hidden" />
           </div>
           <textarea
             id="textarea-bulk-import"
             class="studio-textarea code-textarea"
-            rows="10"
-            placeholder="title,prompt,aspect_ratio,image_size&#10;Kyoto Dawn,Minimalist cedar pavilion over misty lake at dawn,16:9,8K&#10;Amber Compass,Brass and amber glass astrolabe studio macro,1:1,4K"
+            rows="9"
+            placeholder="1行1プロンプト / CSV / JSONL"
           ></textarea>
           <div class="dialog-footer-between">
-            <span class="mono-value" id="bulk-import-preview-count">0 件検出</span>
+            <span class="mono-value" id="bulk-import-preview-count">0件</span>
             <div class="dialog-footer-actions">
-              <button type="button" class="btn-ghost" id="btn-cancel-bulk">キャンセル</button>
-              <button type="submit" class="btn-primary">キューへ一括追加</button>
+              <button type="button" class="btn-ghost" id="btn-cancel-bulk">閉じる</button>
+              <button type="submit" class="btn-primary">追加</button>
             </div>
           </div>
         </form>
       </div>
     </dialog>
 
-    <!-- 5. Code & JSONL Batch Export Modal -->
+    <!-- 5. Code & JSONL Export -->
     <dialog id="code-export-dialog" class="studio-dialog dialog-lg" closedby="any" aria-labelledby="code-dialog-title">
       <div class="dialog-shell">
         <div class="dialog-head">
-          <div>
-            <h1 id="code-dialog-title" class="dialog-heading">コード & Batch API JSONL エクスポート</h1>
-            <p class="dialog-sub">現在のスタジオ設定とバッチキューから、即実行可能な公式SDKコードおよびBatch API用JSONLを生成します。</p>
-          </div>
-          <button type="button" class="btn-icon" id="btn-close-code-dialog" aria-label="コードダイアログを閉じる">
+          <h1 id="code-dialog-title" class="dialog-heading">エクスポート</h1>
+          <button type="button" class="btn-icon" id="btn-close-code-dialog" aria-label="閉じる">
             <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
               <line x1="5" y1="5" x2="15" y2="15" />
               <line x1="15" y1="5" x2="5" y2="15" />
@@ -920,26 +792,24 @@
         </div>
 
         <div class="code-export-body">
-          <div class="code-tabs" role="tablist" aria-label="出力フォーマット">
-            <button type="button" role="tab" class="chip-btn is-active" data-code-tab="typescript" aria-selected="true">TypeScript (@google/genai)</button>
-            <button type="button" role="tab" class="chip-btn" data-code-tab="python" aria-selected="false">Python (google-genai)</button>
-            <button type="button" role="tab" class="chip-btn" data-code-tab="curl" aria-selected="false">REST / cURL</button>
-            <button type="button" role="tab" class="chip-btn" data-code-tab="jsonl" aria-selected="false">Batch API JSONL</button>
+          <div class="code-tabs" role="tablist" aria-label="形式">
+            <button type="button" role="tab" class="chip-btn is-active" data-code-tab="typescript" aria-selected="true">TS</button>
+            <button type="button" role="tab" class="chip-btn" data-code-tab="python" aria-selected="false">Python</button>
+            <button type="button" role="tab" class="chip-btn" data-code-tab="curl" aria-selected="false">cURL</button>
+            <button type="button" role="tab" class="chip-btn" data-code-tab="jsonl" aria-selected="false">JSONL</button>
           </div>
 
           <pre class="code-pre code-pre-tall" id="code-export-content"></pre>
 
           <div class="dialog-footer-actions">
-            <button type="button" class="btn-secondary" id="btn-download-jsonl">JSONLファイルをダウンロード</button>
-            <button type="button" class="btn-primary" id="btn-copy-code">クリップボードにコピー</button>
+            <button type="button" class="btn-secondary" id="btn-download-jsonl">JSONL保存</button>
+            <button type="button" class="btn-primary" id="btn-copy-code">コピー</button>
           </div>
         </div>
       </div>
     </dialog>
 
-    <!-- Centralized Live-Region Toast Container -->
     <div class="toast-region" id="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
-
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
