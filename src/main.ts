@@ -1,4 +1,3 @@
-import './styles/studio.css';
 import {
   cancelAsyncBatchJob,
   deleteAsyncBatchJob,
@@ -197,11 +196,11 @@ class NanoBanana3StudioApp {
     for (const m of STUDIO_MODELS) {
       const opt = document.createElement('option');
       opt.value = m.id;
-      opt.textContent = `${m.name} (${m.badge})`;
+      opt.textContent = m.name;
       modelSelect.appendChild(opt);
     }
 
-    // 2. 7 Task Mode cards
+    // 2. 7 Task Mode buttons (ultra-minimal icon + 1-word label)
     const modeGrid = qs<HTMLElement>('#task-mode-grid');
     modeGrid.innerHTML = '';
     for (const mode of TASK_MODES) {
@@ -211,12 +210,9 @@ class NanoBanana3StudioApp {
       btn.dataset.taskMode = mode.id;
       btn.title = mode.description;
       btn.innerHTML = `
-        <div class="mode-card-top">
-          <svg class="mode-card-icon" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
-            <path d="${mode.iconPath}" />
-          </svg>
-          <span class="mode-card-badge">${escapeHtml(mode.badge)}</span>
-        </div>
+        <svg class="mode-card-icon" aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="${mode.iconPath}" />
+        </svg>
         <span class="mode-card-name">${escapeHtml(mode.shortLabel)}</span>
       `;
       btn.addEventListener('click', () => this.setTaskMode(mode.id));
@@ -307,16 +303,6 @@ class NanoBanana3StudioApp {
       this.applyTheme(next);
     });
 
-    // Masthead collapse toggle
-    qs<HTMLButtonElement>('#btn-toggle-masthead').addEventListener('click', () => {
-      const masthead = qs<HTMLElement>('#studio-masthead');
-      const btn = qs<HTMLButtonElement>('#btn-toggle-masthead');
-      const compact = masthead.classList.toggle('is-compact');
-      btn.setAttribute('aria-expanded', compact ? 'false' : 'true');
-      const label = btn.querySelector('span');
-      if (label) label.textContent = compact ? 'バナーを展開' : 'コンパクト表示';
-    });
-
     // Demo Showcase loader
     qs<HTMLButtonElement>('#btn-demo-showcase').addEventListener('click', async () => {
       try {
@@ -338,9 +324,9 @@ class NanoBanana3StudioApp {
         this.updateBadges();
         this.updateViewfinderAndHero();
         this.switchTab('gallery');
-        showToast('8Kサンプルギャラリー＆参考画像を読み込みました。クリックして光学ルーペを体験できます。', 'ok');
+        showToast('サンプル読込完了', 'ok');
       } catch (err) {
-        showToast(`デモ読み込みエラー: ${String(err)}`, 'error');
+        showToast(`エラー: ${String(err)}`, 'error');
       }
     });
 
@@ -350,7 +336,7 @@ class NanoBanana3StudioApp {
       const meta = STUDIO_MODELS.find((m) => m.id === this.config.model);
       if (meta && !meta.supports8K && this.config.imageSize === '8K') {
         this.config.imageSize = '4K';
-        showToast(`${meta.name}の最大解像度4Kへ自動調整しました。`, 'info');
+        showToast('最大4Kへ調整', 'info');
       }
       if (meta && !meta.supports512 && this.config.imageSize === '512') {
         this.config.imageSize = '1K';
@@ -360,7 +346,7 @@ class NanoBanana3StudioApp {
 
     qs<HTMLInputElement>('#input-layer-count').addEventListener('input', (e) => {
       this.config.layerCount = Number((e.target as HTMLInputElement).value);
-      qs<HTMLOutputElement>('#output-layer-count').textContent = `${this.config.layerCount} 層`;
+      qs<HTMLOutputElement>('#output-layer-count').textContent = String(this.config.layerCount);
       saveStudioConfig(this.config);
     });
 
@@ -395,7 +381,7 @@ class NanoBanana3StudioApp {
       const nextMime = (e.target as HTMLSelectElement).value as OutputMimeType;
       if (nextMime === 'image/jpeg' && this.config.background === 'transparent') {
         this.config.background = 'opaque';
-        showToast('JPEGは透過非対応のため背景をOpaqueに変更しました。', 'warn');
+        showToast('JPEGは不透明背景へ切替', 'warn');
       }
       this.config.mimeType = nextMime;
       this.persistConfigAndRefresh();
@@ -433,7 +419,7 @@ class NanoBanana3StudioApp {
 
     qs<HTMLInputElement>('#input-concurrency').addEventListener('input', (e) => {
       this.config.concurrency = Number((e.target as HTMLInputElement).value);
-      qs<HTMLOutputElement>('#output-concurrency').textContent = `${this.config.concurrency} 並列`;
+      qs<HTMLOutputElement>('#output-concurrency').textContent = String(this.config.concurrency);
       saveStudioConfig(this.config);
     });
 
@@ -988,7 +974,6 @@ class NanoBanana3StudioApp {
     const modelMeta = STUDIO_MODELS.find((m) => m.id === this.config.model) ?? STUDIO_MODELS[0];
 
     qs<HTMLSelectElement>('#select-model').value = this.config.model;
-    qs<HTMLElement>('#model-description-hint').textContent = modelMeta.description;
     qs<HTMLElement>('#deck-api-version-tag').textContent = this.config.apiVersion;
 
     // Task mode cards
@@ -1004,7 +989,7 @@ class NanoBanana3StudioApp {
     qs<HTMLElement>('#subpanel-hard-mask').hidden = this.config.taskMode !== 'hard_mask';
 
     qs<HTMLInputElement>('#input-layer-count').value = String(this.config.layerCount);
-    qs<HTMLOutputElement>('#output-layer-count').textContent = `${this.config.layerCount} 層`;
+    qs<HTMLOutputElement>('#output-layer-count').textContent = String(this.config.layerCount);
     qs<HTMLSelectElement>('#select-perception-preset').value = this.config.perceptionPreset;
 
     // Show/hide 512 and 8K pills based on model capability
@@ -1013,9 +998,7 @@ class NanoBanana3StudioApp {
     if (pill512) pill512.hidden = !modelMeta.supports512;
     if (pill8k) {
       pill8k.style.opacity = modelMeta.supports8K ? '1' : '0.45';
-      pill8k.title = modelMeta.supports8K
-        ? '8K Ultra-HD (10880×6120 @ 16:9 · v1beta Paid Tier)'
-        : '8Kは gemini-nano-banana-3 で利用可能です';
+      pill8k.title = modelMeta.supports8K ? '8K' : 'NB3専用';
     }
 
     const sizeRadio = document.querySelector<HTMLInputElement>(
@@ -1041,7 +1024,7 @@ class NanoBanana3StudioApp {
 
     qs<HTMLInputElement>('#check-include-text').checked = this.config.includeTextModality;
     qs<HTMLInputElement>('#input-concurrency').value = String(this.config.concurrency);
-    qs<HTMLOutputElement>('#output-concurrency').textContent = `${this.config.concurrency} 並列`;
+    qs<HTMLOutputElement>('#output-concurrency').textContent = String(this.config.concurrency);
     qs<HTMLSelectElement>('#select-service-tier').value = this.config.serviceTier;
     qs<HTMLInputElement>('#input-seed').value = this.config.seed !== null ? String(this.config.seed) : '';
     qs<HTMLInputElement>('#check-auto-seed').checked = this.config.autoIncrementSeed;
@@ -1064,9 +1047,9 @@ class NanoBanana3StudioApp {
     );
 
     qs<HTMLElement>('#hero-resolution-readout').textContent =
-      `${this.config.imageSize} · ${spec.width.toLocaleString()} × ${spec.height.toLocaleString()}`;
-    qs<HTMLElement>('#hero-ref-readout').textContent = `${this.references.length} / 14 IMAGES`;
-    qs<HTMLElement>('#hero-api-readout').textContent = `${this.config.apiVersion} · ${this.config.serviceTier.toUpperCase()}`;
+      `${this.config.imageSize} · ${spec.width}×${spec.height}`;
+    qs<HTMLElement>('#hero-ref-readout').textContent = `${this.references.length} / 14`;
+    qs<HTMLElement>('#hero-api-readout').textContent = this.config.apiVersion;
   }
 
   private updateApiKeyPill(): void {
@@ -1074,22 +1057,22 @@ class NanoBanana3StudioApp {
     const label = qs<HTMLElement>('#api-key-status-label');
     if (!this.apiKey) {
       dot.dataset.state = 'missing';
-      label.textContent = 'APIキー設定';
+      label.textContent = 'API Key';
     } else if (this.apiKeyVerified) {
       dot.dataset.state = 'ok';
-      label.textContent = `接続OK (…${this.apiKey.slice(-4)})`;
+      label.textContent = `OK · ${this.apiKey.slice(-4)}`;
     } else {
       dot.dataset.state = 'ok';
-      label.textContent = `キー設定済 (…${this.apiKey.slice(-4)})`;
+      label.textContent = `…${this.apiKey.slice(-4)}`;
     }
   }
 
   private switchTab(tab: ActiveTab): void {
     this.activeTab = tab;
     const titles: Record<ActiveTab, string> = {
-      'live-queue': 'NANO BANANA 3 — 8K Batch Imaging Studio',
-      'async-batch': '公式 Batch API | NANO BANANA 3 Studio',
-      gallery: '8K 出力ギャラリー | NANO BANANA 3 Studio',
+      'live-queue': 'NANO BANANA 3',
+      'async-batch': 'Batch API | NANO BANANA 3',
+      gallery: 'Gallery | NANO BANANA 3',
     };
     document.title = titles[this.activeTab];
     document.querySelectorAll<HTMLButtonElement>('[data-view-tab]').forEach((btn) => {
@@ -1198,12 +1181,12 @@ class NanoBanana3StudioApp {
     stripEl.innerHTML = '';
 
     const roles: Array<{ value: ReferenceRole; label: string }> = [
-      { value: 'reference', label: '汎用リファレンス' },
-      { value: 'character', label: 'キャラクター一貫性' },
-      { value: 'object', label: 'オブジェクト忠実度' },
-      { value: 'style', label: 'スタイル参照' },
-      { value: 'base_image', label: 'ベース画像 (base_image)' },
-      { value: 'mask', label: 'マスク画像 (mask)' },
+      { value: 'reference', label: '参照' },
+      { value: 'character', label: '人物' },
+      { value: 'object', label: '物体' },
+      { value: 'style', label: '画風' },
+      { value: 'base_image', label: 'ベース' },
+      { value: 'mask', label: 'マスク' },
     ];
 
     for (const asset of this.references) {
@@ -1212,12 +1195,12 @@ class NanoBanana3StudioApp {
       card.innerHTML = `
         <div class="ref-thumb-wrap">
           <img src="${asset.dataUrl}" alt="${escapeHtml(asset.name)}" />
-          <button type="button" class="ref-remove-btn" aria-label="${escapeHtml(asset.name)} を削除">×</button>
+          <button type="button" class="ref-remove-btn" aria-label="削除">×</button>
         </div>
         <div class="ref-card-meta">
           <span class="ref-card-name" title="${escapeHtml(asset.name)}">${escapeHtml(asset.name)}</span>
-          <span class="ref-card-dims">${asset.width}×${asset.height} · ${asset.mimeType.replace('image/', '').toUpperCase()}</span>
-          <select class="ref-role-select" aria-label="参照ロール"></select>
+          <span class="ref-card-dims">${asset.width}×${asset.height}</span>
+          <select class="ref-role-select" aria-label="ロール"></select>
         </div>
       `;
 
@@ -1250,7 +1233,7 @@ class NanoBanana3StudioApp {
       addTile.htmlFor = 'input-ref-files';
       addTile.innerHTML = `
         <span style="font-size:1.35rem;line-height:1;">＋</span>
-        <span>画像を追加 (${14 - this.references.length}枠)</span>
+        <span>+${14 - this.references.length}</span>
       `;
       stripEl.appendChild(addTile);
     }
@@ -1259,7 +1242,6 @@ class NanoBanana3StudioApp {
   private openMaskEditorForShared(preferredAssetId?: string): void {
     this.maskEditor.open(this.references, preferredAssetId, this.sharedMask, (mask) => {
       this.sharedMask = mask;
-      // Apply mask to any queued hard_mask items that don't yet have one
       for (const item of this.queue) {
         const mode = item.overrides.taskMode ?? this.config.taskMode;
         if (mode === 'hard_mask' && !item.mask) {
@@ -1274,18 +1256,14 @@ class NanoBanana3StudioApp {
     const promptText = qs<HTMLTextAreaElement>('#composer-prompt').value;
     const badge = qs<HTMLElement>('#matrix-preview-badge');
     if (this.config.taskMode === 'upscale' && !promptText.trim()) {
-      badge.textContent = `${Math.max(1, this.references.length)} アップスケール対象`;
+      badge.textContent = `×${Math.max(1, this.references.length)}`;
       return;
     }
     const { prompts, truncated, totalCombinations } = expandPromptMatrix(promptText);
-    if (prompts.length === 0) {
-      badge.textContent = '0 ジョブ';
-    } else if (prompts.length === 1) {
-      badge.textContent = '1 ジョブ';
+    if (prompts.length <= 1) {
+      badge.textContent = String(prompts.length);
     } else {
-      badge.textContent = truncated
-        ? `Matrix展開: ${prompts.length} 件 (全${totalCombinations}件中上限)`
-        : `Matrix展開: ${prompts.length} ジョブ`;
+      badge.textContent = truncated ? `×${prompts.length} / ${totalCombinations}` : `×${prompts.length}`;
     }
   }
 
@@ -1311,18 +1289,18 @@ class NanoBanana3StudioApp {
 
     if (this.config.taskMode === 'upscale') {
       if (this.references.length === 0) {
-        showToast('ダイレクトアップスケールには参考画像バンクへ画像を1枚以上追加してください。', 'warn');
+        showToast('参考画像を追加してください', 'warn');
         return;
       }
       const item = this.createQueueItem({
-        title: `Upscale ${this.config.imageSize} (${this.references.length}枚)`,
+        title: `Upscale ${this.config.imageSize}`,
         prompt: '',
         useGlobalReferences: true,
       });
       this.queue.push(item);
     } else {
       if (!rawPrompt && this.config.taskMode !== 'dense_perception') {
-        showToast('プロンプトを入力してください。', 'warn');
+        showToast('プロンプトを入力してください', 'warn');
         promptEl.focus();
         return;
       }
@@ -1332,7 +1310,7 @@ class NanoBanana3StudioApp {
       prompts.forEach((expanded, idx) => {
         this.queue.push(
           this.createQueueItem({
-            title: `Shot ${String(startNum + idx).padStart(2, '0')}`,
+            title: `#${String(startNum + idx).padStart(2, '0')}`,
             prompt: expanded,
             useGlobalReferences: attachGlobal,
           }),
@@ -1340,7 +1318,7 @@ class NanoBanana3StudioApp {
       });
       promptEl.value = '';
       this.updateMatrixPreview();
-      showToast(`${prompts.length}件のジョブをバッチキューに追加しました。`, 'ok');
+      showToast(`+${prompts.length}件追加`, 'ok');
     }
 
     this.renderQueue();
@@ -1362,17 +1340,11 @@ class NanoBanana3StudioApp {
     if (!this.batchEngine.isRunning) {
       const completed = this.queue.filter((it) => it.status === 'completed').length;
       const total = this.queue.length;
-      qs<HTMLElement>('#queue-stats-readout').textContent = `${completed} / ${total} 完了`;
-      qs<HTMLElement>('#queue-status-headline').textContent =
-        total === 0
-          ? 'バッチキュー待機中'
-          : completed === total
-            ? `全 ${total} 件の生成が完了しました`
-            : `バッチキュー待機中 (${total}件)`;
+      qs<HTMLElement>('#queue-stats-readout').textContent = `${completed} / ${total}`;
+      qs<HTMLElement>('#queue-status-headline').textContent = total === 0 ? 'キュー' : `キュー (${total})`;
       qs<HTMLProgressElement>('#batch-progress-bar').value = total > 0 ? Math.round((completed / total) * 100) : 0;
     }
 
-    // Aggregate validation warnings/errors across queue
     const warningSet = new Set<string>();
     this.queue.forEach((item, idx) => {
       for (const issue of validateBatchItem(this.config, item, this.references, idx)) {
@@ -1391,12 +1363,7 @@ class NanoBanana3StudioApp {
     }
 
     if (this.queue.length === 0) {
-      list.innerHTML = `
-        <div class="queue-empty">
-          <strong>バッチキューは空です</strong>
-          <span>上のプロンプト欄でテキストまたは <code>{バリエーションA, B}</code> マトリクスを入力するか、参考画像をドロップして「画像ごとにキュー展開」をクリックしてください。</span>
-        </div>
-      `;
+      list.innerHTML = `<div class="queue-empty">キューは空です</div>`;
       return;
     }
 
@@ -1411,13 +1378,13 @@ class NanoBanana3StudioApp {
       const thumbHtml = thumbOutput
         ? `<img src="${thumbOutput.dataUrl}" alt="${escapeHtml(item.title)}" />`
         : item.mask
-          ? `<img src="${item.mask.maskDataUrl}" alt="Hard mask preview" />`
+          ? `<img src="${item.mask.maskDataUrl}" alt="Mask" />`
           : `<span class="mono-value">${eff.imageSize}</span>`;
 
       const statusLabelMap: Record<BatchQueueItem['status'], string> = {
-        queued: '待機中',
-        running: '生成中…',
-        retrying: '再試行中',
+        queued: '待機',
+        running: '実行中',
+        retrying: '再試行',
         completed: '完了',
         failed: 'エラー',
         cancelled: '停止',
@@ -1426,62 +1393,61 @@ class NanoBanana3StudioApp {
       card.innerHTML = `
         <div class="queue-index-col">
           <span class="queue-num">#${String(idx + 1).padStart(2, '0')}</span>
-          <button type="button" class="queue-thumb-btn" title="${thumbOutput ? '8Kインスペクタで開く' : '待機中'}">
+          <button type="button" class="queue-thumb-btn" aria-label="${escapeHtml(item.title)}">
             ${thumbHtml}
           </button>
         </div>
 
         <div class="queue-main-col">
           <div class="queue-item-head">
-            <input type="text" class="queue-title-input" value="${escapeHtml(item.title)}" aria-label="ジョブタイトル" />
+            <input type="text" class="queue-title-input" value="${escapeHtml(item.title)}" aria-label="タイトル" />
             <span class="status-pill" data-status="${item.status}">${statusLabelMap[item.status]}</span>
-            <span class="mono-tag">${eff.imageSize} · ${eff.aspectRatio} · ${eff.apiVersion}</span>
-            ${eff.resolvedReferences.length > 0 ? `<span class="counter-pill">参照 ${eff.resolvedReferences.length}枚</span>` : ''}
-            ${item.mask ? `<span class="mono-tag">MASK ${item.mask.width}×${item.mask.height}</span>` : ''}
-            ${item.overrides.previousInteractionId ? `<span class="mono-tag">MULTI-TURN</span>` : ''}
+            <span class="mono-tag">${eff.imageSize} · ${eff.aspectRatio}</span>
+            ${eff.resolvedReferences.length > 0 ? `<span class="counter-pill">REF ${eff.resolvedReferences.length}</span>` : ''}
+            ${item.mask ? `<span class="mono-tag">MASK</span>` : ''}
+            ${item.overrides.previousInteractionId ? `<span class="mono-tag">CHAIN</span>` : ''}
             ${item.result ? `<span class="mono-value">${formatDuration(item.result.durationMs)}</span>` : ''}
           </div>
 
           ${
             eff.taskMode === 'upscale'
-              ? `<p class="field-hint">ダイレクトアップスケールモード（画像のみ送信 · テキストプロンプト自動省略）</p>`
+              ? ''
               : `<textarea class="queue-prompt-input" rows="2" aria-label="プロンプト">${escapeHtml(item.prompt)}</textarea>`
           }
 
           <div class="queue-item-overrides">
-            <select class="mini-select" data-ov="size" aria-label="個別解像度">
-              <option value="">解像度: グローバル (${this.config.imageSize})</option>
+            <select class="mini-select" data-ov="size" aria-label="解像度">
+              <option value="">${this.config.imageSize}</option>
               <option value="1K">1K</option>
               <option value="2K">2K</option>
               <option value="4K">4K</option>
-              <option value="8K">8K ULTRA</option>
+              <option value="8K">8K</option>
             </select>
-            <select class="mini-select" data-ov="ratio" aria-label="個別アスペクト比">
-              <option value="">画角: グローバル (${this.config.aspectRatio})</option>
+            <select class="mini-select" data-ov="ratio" aria-label="比率">
+              <option value="">${this.config.aspectRatio}</option>
               ${ASPECT_RATIOS.map((r) => `<option value="${r.value}">${r.value}</option>`).join('')}
             </select>
-            <select class="mini-select" data-ov="mode" aria-label="個別機能モード">
-              <option value="">モード: グローバル (${this.config.taskMode})</option>
+            <select class="mini-select" data-ov="mode" aria-label="モード">
+              <option value="">${this.config.taskMode}</option>
               ${TASK_MODES.map((m) => `<option value="${m.id}">${m.shortLabel}</option>`).join('')}
             </select>
             <label class="inline-check">
               <input type="checkbox" data-ov="globalRefs" ${item.useGlobalReferences ? 'checked' : ''} />
-              <span>共通参照添付</span>
+              <span>参照</span>
             </label>
-            <button type="button" class="btn-ghost btn-sm" data-action="edit-mask">マスク描画</button>
+            <button type="button" class="btn-ghost btn-sm" data-action="edit-mask">マスク</button>
           </div>
 
           ${item.error ? `<div class="queue-error-msg">${escapeHtml(item.error)}</div>` : ''}
         </div>
 
         <div class="queue-actions-col">
-          ${thumbOutput ? `<button type="button" class="btn-secondary btn-sm" data-action="inspect">8K拡大</button>` : ''}
+          ${thumbOutput ? `<button type="button" class="btn-secondary btn-sm" data-action="inspect">拡大</button>` : ''}
           <button type="button" class="btn-ghost btn-sm" data-action="duplicate">複製</button>
-          <button type="button" class="btn-ghost btn-sm" data-action="remove">削除</button>
+          <button type="button" class="btn-ghost btn-sm" data-action="remove">×</button>
         </div>
       `;
 
-      // Bind inline editors
       const titleInput = card.querySelector<HTMLInputElement>('.queue-title-input');
       titleInput?.addEventListener('change', () => {
         item.title = titleInput.value.trim() || item.title;
@@ -1546,7 +1512,7 @@ class NanoBanana3StudioApp {
 
       card.querySelector('[data-action="duplicate"]')?.addEventListener('click', () => {
         const clone = this.createQueueItem({
-          title: `${item.title} (Copy)`,
+          title: `${item.title} (2)`,
           prompt: item.prompt,
           referenceIds: [...item.referenceIds],
           useGlobalReferences: item.useGlobalReferences,
@@ -1579,19 +1545,14 @@ class NanoBanana3StudioApp {
     bar.value = pct;
 
     if (stats.isRunning) {
-      headline.textContent = stats.isPaused
-        ? 'バッチ一時停止中'
-        : `Nano Banana 3 並列バッチ実行中 (${stats.running} 並列アクティブ)…`;
+      headline.textContent = stats.isPaused ? '一時停止' : `実行中 (${stats.running}並列)`;
     } else if (stats.total > 0 && done === stats.total) {
-      headline.textContent =
-        stats.failed > 0
-          ? `バッチ完了（成功 ${stats.completed} / エラー ${stats.failed}）`
-          : `全 ${stats.completed} 件の生成が完了しました`;
+      headline.textContent = stats.failed > 0 ? `完了 (エラー ${stats.failed})` : '完了';
     } else {
-      headline.textContent = 'バッチキュー待機中';
+      headline.textContent = stats.total > 0 ? `キュー (${stats.total})` : 'キュー';
     }
 
-    readout.textContent = `${stats.completed} / ${stats.total} 完了${stats.elapsedMs > 0 ? ` · ${formatDuration(stats.elapsedMs)}` : ''}`;
+    readout.textContent = `${stats.completed} / ${stats.total}${stats.elapsedMs > 0 ? ` · ${formatDuration(stats.elapsedMs)}` : ''}`;
 
     qs<HTMLButtonElement>('#btn-run-batch').hidden = stats.isRunning;
     qs<HTMLButtonElement>('#btn-pause-batch').hidden = !stats.isRunning;
@@ -1737,12 +1698,7 @@ class NanoBanana3StudioApp {
   private renderAsyncJobs(): void {
     const list = qs<HTMLElement>('#async-jobs-list');
     if (this.asyncJobs.length === 0) {
-      list.innerHTML = `
-        <div class="queue-empty">
-          <strong>公式 Async Batch API ジョブはまだありません</strong>
-          <span>キューに複数のプロンプトを登録し上のフォームから投入するか、「サーバーから一覧取得」で既存ジョブを読み込めます。</span>
-        </div>
-      `;
+      list.innerHTML = `<div class="queue-empty">ジョブなし</div>`;
       return;
     }
 
@@ -1763,17 +1719,17 @@ class NanoBanana3StudioApp {
         <div class="async-job-info">
           <div class="queue-item-head">
             <span class="async-job-title">${escapeHtml(job.displayName)}</span>
-            <span class="status-pill" data-status="${stateTone}">${escapeHtml(job.state)}</span>
+            <span class="status-pill" data-status="${stateTone}">${escapeHtml(job.state.replace('JOB_STATE_', ''))}</span>
             <span class="mono-tag">${escapeHtml(job.model || this.config.model)}</span>
           </div>
-          <span class="async-job-sub">${escapeHtml(job.name)}${job.requestCount ? ` · ${job.requestCount} requests` : ''}${job.createTime ? ` · ${job.createTime}` : ''}</span>
+          <span class="async-job-sub">${escapeHtml(job.name)}${job.requestCount ? ` · ${job.requestCount}` : ''}</span>
           ${job.errorMessage ? `<span class="queue-error-msg">${escapeHtml(job.errorMessage)}</span>` : ''}
         </div>
         <div class="async-job-actions">
-          <button type="button" class="btn-secondary btn-sm" data-job-action="poll">状態更新</button>
-          ${job.state === 'JOB_STATE_SUCCEEDED' ? `<button type="button" class="btn-primary btn-sm" data-job-action="import">結果画像をギャラリー取込</button>` : ''}
-          ${stateTone === 'running' ? `<button type="button" class="btn-ghost btn-sm" data-job-action="cancel">キャンセル</button>` : ''}
-          <button type="button" class="btn-ghost btn-sm" data-job-action="delete">削除</button>
+          <button type="button" class="btn-secondary btn-sm" data-job-action="poll">更新</button>
+          ${job.state === 'JOB_STATE_SUCCEEDED' ? `<button type="button" class="btn-primary btn-sm" data-job-action="import">取込</button>` : ''}
+          ${stateTone === 'running' ? `<button type="button" class="btn-ghost btn-sm" data-job-action="cancel">停止</button>` : ''}
+          <button type="button" class="btn-ghost btn-sm" data-job-action="delete">×</button>
         </div>
       `;
 
@@ -1783,7 +1739,7 @@ class NanoBanana3StudioApp {
           Object.assign(job, record);
           saveAsyncBatchJobs(this.asyncJobs);
           this.renderAsyncJobs();
-          showToast(`ジョブ状態: ${record.state}`, 'info');
+          showToast(record.state, 'info');
         } catch (err) {
           showToast(String(err), 'error');
         }
@@ -1791,8 +1747,7 @@ class NanoBanana3StudioApp {
 
       card.querySelector('[data-job-action="import"]')?.addEventListener('click', async () => {
         try {
-          showToast('バッチ結果を取得・デコード中...', 'info');
-          const { records, errors } = await importAsyncBatchJobResults(this.apiKey, job.name);
+          const { records } = await importAsyncBatchJobResults(this.apiKey, job.name);
           for (const rec of records) {
             this.gallery.unshift(rec);
             await saveGalleryRecord(rec);
@@ -1802,10 +1757,7 @@ class NanoBanana3StudioApp {
           this.renderGallery();
           this.updateBadges();
           this.switchTab('gallery');
-          showToast(
-            `${records.length}件の生成画像をギャラリーへ取り込みました${errors.length > 0 ? `（${errors.length}件エラー）` : ''}。`,
-            'ok',
-          );
+          showToast(`+${records.length}件取込`, 'ok');
         } catch (err) {
           showToast(String(err), 'error');
         }
@@ -1817,7 +1769,7 @@ class NanoBanana3StudioApp {
           job.state = 'JOB_STATE_CANCELLED';
           saveAsyncBatchJobs(this.asyncJobs);
           this.renderAsyncJobs();
-          showToast('バッチジョブをキャンセルしました。', 'warn');
+          showToast('停止しました', 'warn');
         } catch (err) {
           showToast(String(err), 'error');
         }
@@ -1854,12 +1806,7 @@ class NanoBanana3StudioApp {
     const items = this.getFilteredGallery();
 
     if (items.length === 0) {
-      grid.innerHTML = `
-        <div class="queue-empty" style="grid-column: 1 / -1;">
-          <strong>該当する出力画像がありません</strong>
-          <span>バッチ生成を実行するか、ヘッダーの「デモ体験」から8Kサンプルを読み込んでお試しください。</span>
-        </div>
-      `;
+      grid.innerHTML = `<div class="queue-empty" style="grid-column: 1 / -1;">画像なし</div>`;
       return;
     }
 
@@ -1874,18 +1821,17 @@ class NanoBanana3StudioApp {
       const hasAlpha = rec.background === 'transparent' || primary.isSvg;
 
       card.innerHTML = `
-        <button type="button" class="gallery-media-btn${hasAlpha ? ' has-alpha' : ''}" aria-label="${escapeHtml(rec.title)} を8Kインスペクタで表示">
+        <button type="button" class="gallery-media-btn${hasAlpha ? ' has-alpha' : ''}" aria-label="${escapeHtml(rec.title)}">
           <img src="${primary.dataUrl}" alt="${escapeHtml(rec.title)}" loading="lazy" />
           <div class="gallery-overlay-badges">
             <span class="gal-badge${is8K ? ' gal-badge-8k' : ''}">${escapeHtml(rec.imageSize)} · ${escapeHtml(rec.aspectRatio)}</span>
-            <span class="gal-badge">${rec.outputs.length > 1 ? `${rec.outputs.length} LAYERS` : primary.isSvg ? 'SVG' : rec.taskMode.toUpperCase()}</span>
+            <span class="gal-badge">${rec.outputs.length > 1 ? `${rec.outputs.length}L` : primary.isSvg ? 'SVG' : rec.taskMode.toUpperCase()}</span>
           </div>
         </button>
         <div class="gallery-card-body">
           <h3 class="gallery-card-title">${escapeHtml(rec.title)}</h3>
-          <p class="gallery-card-prompt">${escapeHtml(rec.prompt)}</p>
           <div class="gallery-card-foot">
-            <span>${primary.width > 0 ? `${primary.width}×${primary.height}` : 'VECTOR'}${rec.isDemo ? ' · DEMO' : ''}</span>
+            <span>${primary.width > 0 ? `${primary.width}×${primary.height}` : 'VECTOR'}</span>
             <div class="gallery-card-actions">
               <button type="button" class="btn-ghost btn-sm" data-gal-action="download">DL</button>
               <button type="button" class="btn-ghost btn-sm" data-gal-action="delete" aria-label="削除">×</button>
