@@ -17,8 +17,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -42,14 +40,12 @@ import com.nb3.studio.model.OutputMimeType
 import com.nb3.studio.model.PerceptionPreset
 import com.nb3.studio.model.ReferenceAsset
 import com.nb3.studio.model.STUDIO_MODELS
-import com.nb3.studio.model.ServiceTierOption
 import com.nb3.studio.model.StudioConfig
 import com.nb3.studio.model.TaskMode
 import com.nb3.studio.model.ThinkingLevelOption
 import com.nb3.studio.model.getResolutionSpec
 import com.nb3.studio.ui.components.MinimalChip
 import com.nb3.studio.ui.theme.LocalStudioPalette
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -169,7 +165,7 @@ fun SettingsBottomSheet(
                 }
             }
 
-            // Resolution & Aspect Ratio
+            // Resolution
             SettingBlock("解像度 · ${resSpec.width}×${resSpec.height}") {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -209,19 +205,12 @@ fun SettingsBottomSheet(
                 }
             }
 
-            // Format, Background, Thinking
-            SettingBlock("形式 · 背景 · 思考") {
+            // Background & Thinking
+            SettingBlock("背景 · 思考") {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutputMimeType.entries.forEach { mime ->
-                        MinimalChip(
-                            label = mime.label,
-                            selected = config.mimeType == mime,
-                            onClick = { onUpdateConfig { it.copy(mimeType = mime) } },
-                        )
-                    }
                     BackgroundMode.entries.forEach { bg ->
                         MinimalChip(
                             label = bg.label,
@@ -246,30 +235,7 @@ fun SettingsBottomSheet(
                 }
             }
 
-            // Parallel Concurrency & Service Tier
-            SettingBlock("並列 ${config.concurrency} · Tier") {
-                Slider(
-                    value = config.concurrency.toFloat(),
-                    onValueChange = { v -> onUpdateConfig { it.copy(concurrency = v.roundToInt().coerceIn(1, 8)) } },
-                    valueRange = 1f..8f,
-                    steps = 6,
-                    colors = SliderDefaults.colors(
-                        thumbColor = palette.accent,
-                        activeTrackColor = palette.accent,
-                    ),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ServiceTierOption.entries.forEach { tier ->
-                        MinimalChip(
-                            label = tier.label,
-                            selected = config.serviceTier == tier,
-                            onClick = { onUpdateConfig { it.copy(serviceTier = tier) } },
-                        )
-                    }
-                }
-            }
-
-            // Grounding & Gallery Auto-save toggles
+            // Options
             SettingBlock("オプション") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     MinimalToggleRow("Pictures/NB3 へ自動保存", config.autoSaveToGallery) { checked ->

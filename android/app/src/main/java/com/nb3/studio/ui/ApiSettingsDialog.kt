@@ -51,6 +51,7 @@ import com.nb3.studio.model.HarmCategory
 import com.nb3.studio.model.SafetyThresholdOption
 import com.nb3.studio.model.StudioConfig
 import com.nb3.studio.ui.components.MinimalChip
+import com.nb3.studio.ui.components.tactileScaleClick
 import com.nb3.studio.ui.theme.LocalStudioPalette
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -77,7 +78,7 @@ fun ApiSettingsDialog(
             border = BorderStroke(1.dp, palette.border),
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 620.dp),
+                .heightIn(max = 600.dp),
         ) {
             Column(
                 modifier = Modifier
@@ -92,7 +93,7 @@ fun ApiSettingsDialog(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(Icons.Rounded.Key, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                        Text("Gemini Studio API", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("Gemini Batch API", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "閉じる", tint = palette.textSecondary, modifier = Modifier.size(17.dp))
@@ -186,30 +187,6 @@ fun ApiSettingsDialog(
                     )
                 }
 
-                // API Version & Retries
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    MinimalChip("v1beta", selected = config.apiVersion == "v1beta", onClick = {
-                        onUpdateConfig { it.copy(apiVersion = "v1beta") }
-                    })
-                    MinimalChip("v1", selected = config.apiVersion == "v1", onClick = {
-                        onUpdateConfig { it.copy(apiVersion = "v1") }
-                    })
-                    MinimalChip("リトライ ${config.maxRetries}", onClick = {
-                        onUpdateConfig { it.copy(maxRetries = (it.maxRetries + 1) % 5) }
-                    })
-                    MinimalChip("${config.timeoutSeconds}s", onClick = {
-                        val next = when (config.timeoutSeconds) {
-                            180 -> 360
-                            360 -> 540
-                            else -> 180
-                        }
-                        onUpdateConfig { it.copy(timeoutSeconds = next) }
-                    })
-                }
-
                 // HyperOS 4 / Android 17 Background Optimization Shortcut
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -217,7 +194,7 @@ fun ApiSettingsDialog(
                     border = BorderStroke(1.dp, palette.border),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(onClick = onOpenBatterySettings),
+                        .tactileScaleClick(pressedScale = 0.98f, onClick = onOpenBatterySettings),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),

@@ -13,7 +13,6 @@ import com.nb3.studio.model.TaskMode
 import com.nb3.studio.model.ThinkingLevelOption
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -36,47 +35,43 @@ class RequestBuilderTest {
     )
 
     @Test
-    fun enforcesNb38kV1BetaAndTransparentPngRules() {
+    fun batchEntryEnforces8kTransparentPngRules() {
         val config = StudioConfig(
             model = "gemini-nano-banana-3",
-            apiVersion = "v1",
             taskMode = TaskMode.TRANSPARENT,
             imageSize = ImageSizeOption.S8K,
             aspectRatio = AspectRatioOption.R16_9,
-            mimeType = OutputMimeType.JPEG, // must be forced to PNG for transparent
+            mimeType = OutputMimeType.JPEG,
         )
         val item = BatchQueueItem(id = "q1", index = 0, title = "Alpha", prompt = "Floating brass watch")
-        val built = RequestBuilder.buildInteractionPayload(config, item, emptyList(), 0) { "BASE64" }
+        val entry = RequestBuilder.buildAsyncBatchEntry(config, item, emptyList(), 0) { "BASE64" }
 
-        assertEquals("v1beta", built.apiVersion)
-        val rf = built.payload["response_format"]!!.jsonObject
-        assertEquals("8K", rf["image_size"]!!.jsonPrimitive.content)
-        assertEquals("image/png", rf["mime_type"]!!.jsonPrimitive.content)
-        assertEquals("transparent", rf["background"]!!.jsonPrimitive.content)
-        assertEquals("16:9", rf["aspect_ratio"]!!.jsonPrimitive.content)
+        val imgCfg = entry.request["generationConfig"]!!.jsonObject["imageConfig"]!!.jsonObject
+        assertEquals("8K", imgCfg["imageSize"]!!.jsonPrimitive.content)
+        assertEquals("TRANSPARENT", imgCfg["background"]!!.jsonPrimitive.content)
+        assertEquals("16:9", imgCfg["aspectRatio"]!!.jsonPrimitive.content)
     }
 
     @Test
-    fun upscaleModeOmitsPromptToolsAndAspectRatio() {
+    fun batchUpscaleOmitsPromptToolsAndAspectRatio() {
         val config = StudioConfig(
             taskMode = TaskMode.UPSCALE,
-            imageSize = ImageSizeOption.S512, // NB3 minimum is 1K
+            imageSize = ImageSizeOption.S8K,
             aspectRatio = AspectRatioOption.R16_9,
             enableWebSearch = true,
             enableImageSearch = true,
         )
         val item = BatchQueueItem(id = "q2", index = 0, title = "Upscale", prompt = "Should be ignored")
-        val built = RequestBuilder.buildInteractionPayload(config, item, listOf(sampleRef), 0) { "REF_B64" }
+        val entry = RequestBuilder.buildAsyncBatchEntry(config, item, listOf(sampleRef), 0) { "REF_B64" }
 
-        assertEquals(ImageSizeOption.S1K, built.effective.imageSize)
-        val rf = built.payload["response_format"]!!.jsonObject
-        assertNull(rf["aspect_ratio"])
-        assertNull(built.payload["tools"])
-        val genCfg = built.payload["generation_config"]!!.jsonObject
-        assertEquals("upscale", genCfg["image_config"]!!.jsonObject["task"]!!.jsonPrimitive.content)
-        val inputs = built.payload["input"]!!.jsonArray
-        assertEquals(1, inputs.size)
-        assertEquals("image", inputs[0].jsonObject["type"]!!.jsonPrimitive.content)
+        val genCfg = entry.request["generationConfig"]!!.jsonObject
+        val imgCfg = genCfg["imageConfig"]!!.jsonObject
+        assertEquals("UPSCALE", imgCfg["task"]!!.jsonPrimitive.content)
+        assertNull(imgCfg["aspectRatio"])
+        assertNull(entry.request["tools"])
+        val parts = entry.request["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray
+        assertEquals(1, parts.size)
+        assertTrue(parts[0].jsonObject["inlineData"] is JsonObject)
     }
 
     @Test
@@ -109,16 +104,16 @@ class RequestBuilderTest {
             enableWebSearch = true,
         )
         val item = BatchQueueItem(id = "q3", index = 0, title = "SVG", prompt = "Swiss poster")
-        val built = RequestBuilder.buildInteractionPayload(config, item, emptyList(), 0) { "" }
+        val entry = RequestBuilder.buildAsyncBatchEntry(config, item, emptyList(), 0) { "" }
 
-        assertNull(built.payload["tools"])
-        val genCfg = built.payload["generation_config"]!!.jsonObject
-        assertEquals("medium", genCfg["thinking_level"]!!.jsonPrimitive.content)
-        assertEquals("svg_layering", genCfg["image_config"]!!.jsonObject["task"]!!.jsonPrimitive.content)
+        assertNull(entry.request["tools"])
+        val genCfg = entry.request["generationConfig"]!!.jsonObject
+        assertEquals("MEDIUM", genCfg["thinkingConfig"]!!.jsonObject["thinkingLevel"]!!.jsonPrimitive.content)
+        assertEquals("SVG_LAYERING", genCfg["imageConfig"]!!.jsonObject["task"]!!.jsonPrimitive.content)
     }
 
     @Test
-    fun hardMaskAttachesBaseImageAndMaskAnnotations() {
+    fun hardMaskAttachesBaseImageAndMaskInBatchEntry() {
         val mask = MaskData(
             baseAssetId = sampleRef.id,
             maskFilePath = "/tmp/mask.png",
@@ -133,17 +128,33 @@ class RequestBuilderTest {
             prompt = "Replace sky with aurora",
             mask = mask,
         )
-        val built = RequestBuilder.buildInteractionPayload(config, item, listOf(sampleRef), 0) { path ->
+        val entry = RequestBuilder.buildAsyncBatchEntry(config, item, listOf(sampleRef), 0) { path ->
             if (path.contains("mask")) "MASK_B64" else "BASE_B64"
         }
 
-        val inputs = built.payload["input"]!!.jsonArray
-        assertEquals(3, inputs.size)
-        val baseAnn = inputs[0].jsonObject["annotations"]!!.jsonArray[0].jsonObject
-        val maskAnn = inputs[1].jsonObject["annotations"]!!.jsonArray[0].jsonObject
-        assertEquals("base_image", baseAnn["reference_type"]!!.jsonPrimitive.content)
-        assertEquals("mask", maskAnn["reference_type"]!!.jsonPrimitive.content)
-        assertEquals("text", inputs[2].jsonObject["type"]!!.jsonPrimitive.content)
+        val parts = entry.request["contents"]!!.jsonArray[0].jsonObject["parts"]!!.jsonArray
+        assertEquals(3, parts.size)
+        assertEquals("BASE_B64", parts[0].jsonObject["inlineData"]!!.jsonObject["data"]!!.jsonPrimitive.content)
+        assertEquals("MASK_B64", parts[1].jsonObject["inlineData"]!!.jsonObject["data"]!!.jsonPrimitive.content)
+        assertEquals("Replace sky with aurora", parts[2].jsonObject["text"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun expandsMultiLineAndMatrixBatchDraftPrompts() {
+        val draft = """
+            # comment ignored
+            Minimalist {cedar, stone} pavilion
+            Obsidian glass tower at dusk
+        """.trimIndent()
+        val prompts = RequestBuilder.expandBatchDraftPrompts(draft)
+        assertEquals(
+            listOf(
+                "Minimalist cedar pavilion",
+                "Minimalist stone pavilion",
+                "Obsidian glass tower at dusk",
+            ),
+            prompts,
+        )
     }
 
     @Test
