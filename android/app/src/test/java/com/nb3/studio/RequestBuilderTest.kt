@@ -60,7 +60,7 @@ class RequestBuilderTest {
     fun upscaleModeOmitsPromptToolsAndAspectRatio() {
         val config = StudioConfig(
             taskMode = TaskMode.UPSCALE,
-            imageSize = ImageSizeOption.S1K, // must upgrade to at least 4K
+            imageSize = ImageSizeOption.S512, // NB3 minimum is 1K
             aspectRatio = AspectRatioOption.R16_9,
             enableWebSearch = true,
             enableImageSearch = true,
@@ -68,7 +68,7 @@ class RequestBuilderTest {
         val item = BatchQueueItem(id = "q2", index = 0, title = "Upscale", prompt = "Should be ignored")
         val built = RequestBuilder.buildInteractionPayload(config, item, listOf(sampleRef), 0) { "REF_B64" }
 
-        assertEquals(ImageSizeOption.S4K, built.effective.imageSize)
+        assertEquals(ImageSizeOption.S1K, built.effective.imageSize)
         val rf = built.payload["response_format"]!!.jsonObject
         assertNull(rf["aspect_ratio"])
         assertNull(built.payload["tools"])
@@ -77,6 +77,28 @@ class RequestBuilderTest {
         val inputs = built.payload["input"]!!.jsonArray
         assertEquals(1, inputs.size)
         assertEquals("image", inputs[0].jsonObject["type"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun autoPlansTwoStageUpscaleForFullHdTo8k() {
+        val fhdRef = sampleRef.copy(id = "fhd", width = 1920, height = 1080)
+        val uhdReadyRef = sampleRef.copy(id = "2k", width = 2752, height = 1536)
+        val tinyRef = sampleRef.copy(id = "tiny", width = 400, height = 300)
+
+        val cfg8k = StudioConfig(taskMode = TaskMode.UPSCALE, imageSize = ImageSizeOption.S8K)
+        val item = BatchQueueItem(id = "up", index = 0, title = "Up", prompt = "")
+
+        val fhdEff = RequestBuilder.resolveEffectiveItemConfig(cfg8k, item, listOf(fhdRef), 0)
+        assertEquals(listOf(ImageSizeOption.S2K, ImageSizeOption.S8K), RequestBuilder.resolveUpscaleStages(fhdEff))
+
+        val uhdEff = RequestBuilder.resolveEffectiveItemConfig(cfg8k, item, listOf(uhdReadyRef), 0)
+        assertEquals(listOf(ImageSizeOption.S8K), RequestBuilder.resolveUpscaleStages(uhdEff))
+
+        val tinyEff = RequestBuilder.resolveEffectiveItemConfig(cfg8k, item, listOf(tinyRef), 0)
+        assertEquals(
+            listOf(ImageSizeOption.S1K, ImageSizeOption.S4K, ImageSizeOption.S8K),
+            RequestBuilder.resolveUpscaleStages(tinyEff),
+        )
     }
 
     @Test

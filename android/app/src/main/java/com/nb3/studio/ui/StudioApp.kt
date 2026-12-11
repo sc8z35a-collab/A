@@ -1,9 +1,26 @@
 package com.nb3.studio.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,7 +32,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -45,6 +61,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -73,13 +90,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nb3.studio.engine.PromptMatrix
 import com.nb3.studio.model.AspectRatioOption
@@ -92,9 +114,11 @@ import com.nb3.studio.model.ReferenceAsset
 import com.nb3.studio.model.STUDIO_MODELS
 import com.nb3.studio.model.StudioPersistedState
 import com.nb3.studio.model.TaskMode
+import com.nb3.studio.ui.components.ActiveProgressSweep
 import com.nb3.studio.ui.components.ApertureMark
 import com.nb3.studio.ui.components.AsyncFileImage
 import com.nb3.studio.ui.components.MinimalChip
+import com.nb3.studio.ui.components.tactileScaleClick
 import com.nb3.studio.ui.theme.LocalStudioPalette
 
 @Composable
@@ -105,6 +129,8 @@ fun StudioApp(
     onOpenBatterySettings: () -> Unit,
 ) {
     val palette = LocalStudioPalette.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val state by viewModel.persistedState.collectAsStateWithLifecycle()
     val isRunning by viewModel.isBatchRunning.collectAsStateWithLifecycle()
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
@@ -117,13 +143,18 @@ fun StudioApp(
     val toast by viewModel.toastMessage.collectAsStateWithLifecycle()
     val isAsyncBusy by viewModel.isAsyncBusy.collectAsStateWithLifecycle()
 
+    var inspectingErrorItem by remember { mutableStateOf<BatchQueueItem?>(null) }
+
     val inspectingRecord = remember(inspectingId, state.gallery) {
         inspectingId?.let { id -> state.gallery.firstOrNull { it.id == id } }
     }
 
     // Android 17 Predictive Back handling across overlays & tabs
-    BackHandler(enabled = inspectingRecord != null || maskAsset != null || showSettings || showApiDialog || isFullscreen) {
+    BackHandler(
+        enabled = inspectingErrorItem != null || inspectingRecord != null || maskAsset != null || showSettings || showApiDialog || isFullscreen,
+    ) {
         when {
+            inspectingErrorItem != null -> inspectingErrorItem = null
             maskAsset != null -> viewModel.openMaskEditor(null)
             inspectingRecord != null -> viewModel.openInspector(null)
             showApiDialog -> viewModel.setShowApiDialog(false)
@@ -152,6 +183,7 @@ fun StudioApp(
                 activeTab = activeTab,
                 galleryCount = state.gallery.size,
                 apiConfigured = apiConfigured,
+                isRunning = isRunning,
                 isFullscreen = isFullscreen,
                 darkTheme = state.darkTheme,
                 compact = isLandscapeCompact,
@@ -162,12 +194,26 @@ fun StudioApp(
                 onToggleTheme = viewModel::toggleTheme,
             )
 
-            Box(
+            // 120Hz directional parallax + fade tab transition
+            AnimatedContent(
+                targetState = activeTab,
+                transitionSpec = {
+                    val forward = targetState.ordinal >= initialState.ordinal
+                    val enterOffset = { fullWidth: Int -> if (forward) fullWidth / 14 else -fullWidth / 14 }
+                    val exitOffset = { fullWidth: Int -> if (forward) -fullWidth / 14 else fullWidth / 14 }
+                    (fadeIn(tween(210, easing = FastOutSlowInEasing)) +
+                        slideInHorizontally(tween(230, easing = FastOutSlowInEasing), enterOffset))
+                        .togetherWith(
+                            fadeOut(tween(150)) +
+                                slideOutHorizontally(tween(190, easing = FastOutSlowInEasing), exitOffset),
+                        )
+                },
+                label = "tabTransition",
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-            ) {
-                when (activeTab) {
+            ) { tab ->
+                when (tab) {
                     StudioTab.CREATE -> CreateStage(
                         state = state,
                         isRunning = isRunning,
@@ -182,6 +228,7 @@ fun StudioApp(
                         onSelectMode = { mode -> viewModel.updateConfig { it.copy(taskMode = mode) } },
                         onEnqueue = { viewModel.enqueueDraft(clearDraft = true) },
                         onRunOrStop = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             if (isRunning) {
                                 viewModel.stopBatch()
                             } else {
@@ -206,6 +253,7 @@ fun StudioApp(
                                 viewModel.setTab(StudioTab.GALLERY)
                             }
                         },
+                        onInspectError = { item -> inspectingErrorItem = item },
                     )
 
                     StudioTab.ASYNC_BATCH -> AsyncBatchStage(
@@ -229,11 +277,14 @@ fun StudioApp(
             }
         }
 
-        // Floating ultra-minimal toast
+        // Spring-animated floating minimal toast
         AnimatedVisibility(
             visible = toast != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(180)) + slideInVertically(
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                initialOffsetY = { it / 2 },
+            ),
+            exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it / 2 }),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 18.dp),
@@ -284,25 +335,144 @@ fun StudioApp(
         )
     }
 
-    // Fullscreen 8K Native Loupe Inspector
-    if (inspectingRecord != null) {
-        InspectorOverlay(
-            record = inspectingRecord,
-            onDismiss = { viewModel.openInspector(null) },
-            onSaveToGallery = { out -> viewModel.saveOutputToGallery(out, inspectingRecord.title) },
-            onReuseAsReference = { out -> viewModel.reuseOutputAsReference(out, inspectingRecord.title) },
-            onFollowUpEdit = { prompt -> viewModel.queueFollowUpEdit(inspectingRecord, prompt) },
-            onDelete = { viewModel.deleteGalleryRecord(inspectingRecord.id) },
+    // Full Error Detail Dialog (tap any failed queue row to read complete message / copy / retry)
+    inspectingErrorItem?.let { failedItem ->
+        ErrorDetailDialog(
+            item = failedItem,
+            onCopy = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("NB3 Error", failedItem.error.orEmpty()))
+                viewModel.showToast("エラー内容をコピーしました")
+            },
+            onRetry = {
+                inspectingErrorItem = null
+                onEnsureNotificationPermission()
+                viewModel.retryQueueItem(failedItem.id)
+            },
+            onDismiss = { inspectingErrorItem = null },
         )
     }
 
-    // Native 120fps Hard-Mask Painter
-    if (maskAsset != null) {
-        MaskEditorOverlay(
-            baseAsset = maskAsset!!,
-            onDismiss = { viewModel.openMaskEditor(null) },
-            onSaveMask = { bmp -> viewModel.saveHardMask(maskAsset!!, bmp) },
-        )
+    // Fullscreen 8K Native Loupe Inspector with smooth spring open/close
+    AnimatedVisibility(
+        visible = inspectingRecord != null,
+        enter = fadeIn(tween(200)) + scaleIn(
+            initialScale = 0.96f,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        ),
+        exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.97f, animationSpec = tween(160)),
+    ) {
+        inspectingRecord?.let { rec ->
+            InspectorOverlay(
+                record = rec,
+                onDismiss = { viewModel.openInspector(null) },
+                onSaveToGallery = { out -> viewModel.saveOutputToGallery(out, rec.title) },
+                onReuseAsReference = { out -> viewModel.reuseOutputAsReference(out, rec.title) },
+                onFollowUpEdit = { prompt -> viewModel.queueFollowUpEdit(rec, prompt) },
+                onDelete = { viewModel.deleteGalleryRecord(rec.id) },
+            )
+        }
+    }
+
+    // Native 120fps Hard-Mask Painter with smooth spring open/close
+    AnimatedVisibility(
+        visible = maskAsset != null,
+        enter = fadeIn(tween(200)) + scaleIn(
+            initialScale = 0.97f,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        ),
+        exit = fadeOut(tween(160)),
+    ) {
+        maskAsset?.let { asset ->
+            MaskEditorOverlay(
+                baseAsset = asset,
+                onDismiss = { viewModel.openMaskEditor(null) },
+                onSaveMask = { bmp -> viewModel.saveHardMask(asset, bmp) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ErrorDetailDialog(
+    item: BatchQueueItem,
+    onCopy: () -> Unit,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalStudioPalette.current
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = palette.surface,
+            border = BorderStroke(1.dp, palette.border),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = item.title,
+                        color = palette.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "閉じる", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(1.dp, palette.rose.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp),
+                ) {
+                    Text(
+                        text = item.error.orEmpty(),
+                        color = palette.rose,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    MinimalChip(label = "コピー", onClick = onCopy)
+                    Button(
+                        onClick = onRetry,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.accent,
+                            contentColor = palette.onAccent,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.height(34.dp),
+                    ) {
+                        Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("再実行", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -311,6 +481,7 @@ private fun StudioTopBar(
     activeTab: StudioTab,
     galleryCount: Int,
     apiConfigured: Boolean,
+    isRunning: Boolean,
     isFullscreen: Boolean,
     darkTheme: Boolean,
     compact: Boolean,
@@ -335,7 +506,7 @@ private fun StudioTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ApertureMark(size = if (compact) 18.dp else 20.dp)
+            ApertureMark(size = if (compact) 22.dp else 26.dp, spinning = isRunning)
 
             Surface(
                 shape = RoundedCornerShape(999.dp),
@@ -348,6 +519,16 @@ private fun StudioTopBar(
                 ) {
                     StudioTab.entries.forEach { tab ->
                         val selected = tab == activeTab
+                        val tabBg by animateColorAsState(
+                            targetValue = if (selected) palette.accentSoft else Color.Transparent,
+                            animationSpec = tween(200),
+                            label = "tabBg",
+                        )
+                        val tabText by animateColorAsState(
+                            targetValue = if (selected) palette.accent else palette.textSecondary,
+                            animationSpec = tween(200),
+                            label = "tabText",
+                        )
                         val label = if (tab == StudioTab.GALLERY && galleryCount > 0) {
                             "${tab.label} $galleryCount"
                         } else {
@@ -356,13 +537,13 @@ private fun StudioTopBar(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(if (selected) palette.accentSoft else palette.surface)
-                                .clickable { onSelectTab(tab) }
+                                .background(tabBg)
+                                .tactileScaleClick(pressedScale = 0.94f) { onSelectTab(tab) }
                                 .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = 5.dp),
                         ) {
                             Text(
                                 text = label,
-                                color = if (selected) palette.accent else palette.textSecondary,
+                                color = tabText,
                                 fontSize = 12.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             )
@@ -443,9 +624,9 @@ private fun CreateStage(
     onClearCompleted: () -> Unit,
     onClearAll: () -> Unit,
     onOpenGalleryResult: (BatchQueueItem) -> Unit,
+    onInspectError: (BatchQueueItem) -> Unit,
 ) {
     if (isLandscape) {
-        // POCO F7 Landscape: clean 2-column split (Composer left, Queue right when present)
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -485,6 +666,7 @@ private fun CreateStage(
                     onClearCompleted = onClearCompleted,
                     onClearAll = onClearAll,
                     onOpenResult = onOpenGalleryResult,
+                    onInspectError = onInspectError,
                     modifier = Modifier
                         .weight(0.85f)
                         .fillMaxHeight(),
@@ -492,7 +674,6 @@ private fun CreateStage(
             }
         }
     } else {
-        // POCO F7 Portrait: serene single-stage centered composer + compact queue below (hidden when 0)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -526,6 +707,7 @@ private fun CreateStage(
                     onClearCompleted = onClearCompleted,
                     onClearAll = onClearAll,
                     onOpenResult = onOpenGalleryResult,
+                    onInspectError = onInspectError,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
@@ -568,11 +750,22 @@ private fun ComposerCard(
     var showRatioMenu by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
 
+    val ctaBg by animateColorAsState(
+        targetValue = if (isRunning) palette.rose else palette.accent,
+        animationSpec = tween(200),
+        label = "ctaBg",
+    )
+
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = palette.surface,
         border = BorderStroke(1.dp, palette.border),
-        modifier = modifier,
+        modifier = modifier.animateContentSize(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+        ),
     ) {
         Column(
             modifier = Modifier.padding(if (compact) 12.dp else 14.dp),
@@ -598,7 +791,7 @@ private fun ComposerCard(
                         if (state.promptDraft.isEmpty()) {
                             Text(
                                 text = when (config.taskMode) {
-                                    TaskMode.UPSCALE -> "参考画像を直接アップスケール"
+                                    TaskMode.UPSCALE -> "参考画像を自動最適化アップスケール"
                                     TaskMode.HARD_MASK -> "マスク内（白）の変更内容を入力"
                                     else -> "プロンプト（{A, B} で一括展開）"
                                 },
@@ -611,7 +804,7 @@ private fun ComposerCard(
                 )
             }
 
-            // Inline Reference Strip (ONLY shown when >= 1 reference attached)
+            // Inline Reference Strip with smooth spring item animations
             if (state.references.isNotEmpty()) {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -624,12 +817,13 @@ private fun ComposerCard(
                             onCycleRole = { onCycleReferenceRole(ref.id) },
                             onEditMask = { onEditMask(ref) },
                             onRemove = { onRemoveReference(ref.id) },
+                            modifier = Modifier.animateItem(),
                         )
                     }
                 }
             }
 
-            // Row 1: Compact Thumb Controls (画像 / 解像度 / 比率 / モード)
+            // Row 1: Compact Thumb Controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -642,7 +836,7 @@ private fun ComposerCard(
                         1.dp,
                         if (state.references.isNotEmpty()) palette.accent.copy(alpha = 0.6f) else palette.border,
                     ),
-                    modifier = Modifier.clickable(onClick = onPickReferences),
+                    modifier = Modifier.tactileScaleClick(pressedScale = 0.95f, onClick = onPickReferences),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -664,7 +858,6 @@ private fun ComposerCard(
                     }
                 }
 
-                // Size selector
                 Box {
                     MinimalChip(
                         label = config.imageSize.wireValue,
@@ -691,7 +884,6 @@ private fun ComposerCard(
                     }
                 }
 
-                // Aspect ratio selector (hidden/auto during upscale)
                 if (config.taskMode != TaskMode.UPSCALE) {
                     Box {
                         MinimalChip(
@@ -712,7 +904,6 @@ private fun ComposerCard(
                     }
                 }
 
-                // Task mode selector
                 Box {
                     MinimalChip(
                         label = config.taskMode.shortLabel,
@@ -745,7 +936,7 @@ private fun ComposerCard(
                 }
             }
 
-            // Row 2: Queue '+' + Primary Execute / Stop CTA
+            // Row 2: Queue '+' + Primary Tactile Execute / Stop CTA
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -757,7 +948,7 @@ private fun ComposerCard(
                     border = BorderStroke(1.dp, palette.border),
                     modifier = Modifier
                         .size(44.dp)
-                        .clickable(onClick = onEnqueue),
+                        .tactileScaleClick(pressedScale = 0.93f, onClick = onEnqueue),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -769,31 +960,34 @@ private fun ComposerCard(
                     }
                 }
 
-                Button(
-                    onClick = onRunOrStop,
+                Surface(
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isRunning) palette.rose else palette.accent,
-                        contentColor = if (isRunning) palette.textPrimary else palette.onAccent,
-                    ),
-                    contentPadding = PaddingValues(vertical = 10.dp, horizontal = 16.dp),
+                    color = ctaBg,
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp),
+                        .height(44.dp)
+                        .tactileScaleClick(pressedScale = 0.97f, haptic = false, onClick = onRunOrStop),
                 ) {
-                    if (isRunning) {
-                        Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("停止", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    } else {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        val label = when {
-                            pendingCount > 0 -> "実行 ($pendingCount)"
-                            matrixCount > 1 -> "一括実行 ($matrixCount)"
-                            else -> "実行"
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val contentColor = if (isRunning) palette.textPrimary else palette.onAccent
+                        if (isRunning) {
+                            Icon(Icons.Rounded.Stop, contentDescription = null, tint = contentColor, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("停止", color = contentColor, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        } else {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = contentColor, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            val label = when {
+                                pendingCount > 0 -> "実行 ($pendingCount)"
+                                matrixCount > 1 -> "一括実行 ($matrixCount)"
+                                else -> "実行"
+                            }
+                            Text(label, color = contentColor, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         }
-                        Text(label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     }
                 }
             }
@@ -808,10 +1002,11 @@ private fun ReferenceThumbCard(
     onCycleRole: () -> Unit,
     onEditMask: () -> Unit,
     onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalStudioPalette.current
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(64.dp)
             .clip(RoundedCornerShape(10.dp))
             .border(
@@ -819,7 +1014,7 @@ private fun ReferenceThumbCard(
                 color = if (hasMask) palette.accent else palette.border,
                 shape = RoundedCornerShape(10.dp),
             )
-            .clickable(onClick = onCycleRole),
+            .tactileScaleClick(pressedScale = 0.95f, onClick = onCycleRole),
     ) {
         AsyncFileImage(
             filePath = asset.filePath,
@@ -827,7 +1022,6 @@ private fun ReferenceThumbCard(
             maxDimPx = 220,
             modifier = Modifier.fillMaxSize(),
         )
-        // Role badge bottom-left
         Box(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -843,7 +1037,6 @@ private fun ReferenceThumbCard(
                 fontWeight = FontWeight.Medium,
             )
         }
-        // Mask brush button top-left
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -861,7 +1054,6 @@ private fun ReferenceThumbCard(
                 modifier = Modifier.size(11.dp),
             )
         }
-        // Remove button top-right
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -890,6 +1082,7 @@ private fun QueuePanel(
     onClearCompleted: () -> Unit,
     onClearAll: () -> Unit,
     onOpenResult: (BatchQueueItem) -> Unit,
+    onInspectError: (BatchQueueItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalStudioPalette.current
@@ -937,6 +1130,8 @@ private fun QueuePanel(
                     onRemove = { onRemove(item.id) },
                     onRetry = { onRetry(item.id) },
                     onOpenResult = { onOpenResult(item) },
+                    onInspectError = { onInspectError(item) },
+                    modifier = Modifier.animateItem(),
                 )
             }
         }
@@ -949,8 +1144,12 @@ private fun QueueRow(
     onRemove: () -> Unit,
     onRetry: () -> Unit,
     onOpenResult: () -> Unit,
+    onInspectError: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalStudioPalette.current
+    val isActive = item.status == BatchItemStatus.RUNNING || item.status == BatchItemStatus.RETRYING
+    val hasError = !item.error.isNullOrBlank()
     val statusColor = when (item.status) {
         BatchItemStatus.QUEUED -> palette.textMuted
         BatchItemStatus.RUNNING, BatchItemStatus.RETRYING -> palette.accent
@@ -962,78 +1161,104 @@ private fun QueueRow(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = palette.surface,
-        border = BorderStroke(1.dp, palette.border),
-        modifier = Modifier
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isActive) palette.accent.copy(alpha = 0.45f) else palette.border,
+        ),
+        modifier = modifier
             .fillMaxWidth()
-            .clickable(enabled = item.status == BatchItemStatus.COMPLETED, onClick = onOpenResult),
+            .tactileScaleClick(
+                enabled = item.status == BatchItemStatus.COMPLETED || hasError,
+                pressedScale = 0.985f,
+                onClick = {
+                    if (item.status == BatchItemStatus.COMPLETED) onOpenResult()
+                    else if (hasError) onInspectError()
+                },
+            ),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
-            val previewPath = item.result?.outputs?.firstOrNull()?.filePath
-            if (previewPath != null) {
-                AsyncFileImage(
-                    filePath = previewPath,
-                    contentDescription = item.title,
-                    maxDimPx = 140,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(7.dp)),
-                )
-            } else if (item.status == BatchItemStatus.RUNNING || item.status == BatchItemStatus.RETRYING) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = palette.accent,
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(statusColor),
-                )
-            }
+        Column {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                val previewPath = item.result?.outputs?.firstOrNull()?.filePath
+                if (previewPath != null) {
+                    AsyncFileImage(
+                        filePath = previewPath,
+                        contentDescription = item.title,
+                        maxDimPx = 140,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(7.dp)),
+                    )
+                } else if (isActive) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = palette.accent,
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(statusColor),
+                    )
+                }
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.prompt.ifBlank { item.title },
-                    color = palette.textPrimary,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val err = item.error
-                if (!err.isNullOrBlank()) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = err,
-                        color = palette.rose,
-                        fontSize = 11.sp,
+                        text = item.prompt.ifBlank { item.title },
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val note = item.statusNote
+                    val err = item.error
+                    if (!note.isNullOrBlank()) {
+                        Text(
+                            text = note,
+                            color = palette.accent,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else if (!err.isNullOrBlank()) {
+                        Text(
+                            text = err,
+                            color = palette.rose,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            }
 
-            if (item.status == BatchItemStatus.FAILED || item.status == BatchItemStatus.CANCELLED) {
-                IconButton(onClick = onRetry, modifier = Modifier.size(28.dp)) {
+                if (item.status == BatchItemStatus.FAILED || item.status == BatchItemStatus.CANCELLED) {
+                    IconButton(onClick = onRetry, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Replay,
+                            contentDescription = "再実行",
+                            tint = palette.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                IconButton(onClick = onRemove, modifier = Modifier.size(28.dp)) {
                     Icon(
-                        imageVector = Icons.Rounded.Replay,
-                        contentDescription = "再実行",
-                        tint = palette.accent,
-                        modifier = Modifier.size(16.dp),
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "削除",
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(15.dp),
                     )
                 }
             }
-            IconButton(onClick = onRemove, modifier = Modifier.size(28.dp)) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "削除",
-                    tint = palette.textMuted,
-                    modifier = Modifier.size(15.dp),
-                )
+
+            if (isActive) {
+                ActiveProgressSweep()
             }
         }
     }
@@ -1149,6 +1374,7 @@ private fun AsyncBatchStage(
                         shape = RoundedCornerShape(14.dp),
                         color = palette.surface,
                         border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.animateItem(),
                     ) {
                         Row(
                             modifier = Modifier
@@ -1229,9 +1455,10 @@ private fun GalleryStage(
                 color = palette.surface,
                 border = BorderStroke(1.dp, palette.border),
                 modifier = Modifier
+                    .animateItem()
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .clickable { onOpenInspector(record) },
+                    .tactileScaleClick(pressedScale = 0.96f) { onOpenInspector(record) },
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (firstOut != null) {
@@ -1242,7 +1469,6 @@ private fun GalleryStage(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
-                    // Resolution badge top-left
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -1263,7 +1489,6 @@ private fun GalleryStage(
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    // Subtle saved indicator top-right
                     if (firstOut?.savedMediaStoreUri != null) {
                         Box(
                             modifier = Modifier

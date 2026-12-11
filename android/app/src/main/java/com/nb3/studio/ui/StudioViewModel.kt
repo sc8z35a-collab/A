@@ -117,7 +117,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updatePromptDraft(text: String) {
-        repo.updateState { it.copy(promptDraft = text) }
+        repo.updateStateDebounced { it.copy(promptDraft = text) }
     }
 
     fun updateConfig(transform: (StudioConfig) -> StudioConfig) {

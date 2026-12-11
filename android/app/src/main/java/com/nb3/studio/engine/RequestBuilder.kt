@@ -113,8 +113,8 @@ object RequestBuilder {
             }
             TaskMode.UPSCALE -> {
                 aspectRatio = AspectRatioOption.AUTO
-                if (imageSize == ImageSizeOption.S512 || imageSize == ImageSizeOption.S1K) {
-                    imageSize = ImageSizeOption.S4K
+                if (imageSize == ImageSizeOption.S512) {
+                    imageSize = ImageSizeOption.S2K
                 }
             }
             else -> Unit
@@ -159,6 +159,30 @@ object RequestBuilder {
             previousInteractionId = previousInteractionId,
             resolvedReferences = resolveReferencesForItem(item, allReferences),
         )
+    }
+
+    /**
+     * Computes the minimal Nano Banana 3 direct upscale pass sequence so every single pass stays
+     * safely within the API's <=4x upsampling cap (e.g. 1920x1080 -> [2K, 8K], 2048x2048 -> [8K]).
+     */
+    fun resolveUpscaleStages(effective: EffectiveItemConfig): List<ImageSizeOption> {
+        if (effective.taskMode != TaskMode.UPSCALE) return listOf(effective.imageSize)
+        val measured = effective.resolvedReferences.filter { it.width > 0 && it.height > 0 }
+        if (measured.isEmpty()) return listOf(effective.imageSize)
+
+        val smallestPixels = measured.minOf { it.width.toLong() * it.height.toLong() }
+        return when (effective.imageSize) {
+            ImageSizeOption.S8K -> when {
+                smallestPixels >= 3_800_000L -> listOf(ImageSizeOption.S8K) // >= 2K (~4MP): direct 8K
+                smallestPixels >= 240_000L -> listOf(ImageSizeOption.S2K, ImageSizeOption.S8K) // 500px..1080p: 2K -> 8K
+                else -> listOf(ImageSizeOption.S1K, ImageSizeOption.S4K, ImageSizeOption.S8K) // tiny: 1K -> 4K -> 8K
+            }
+            ImageSizeOption.S4K -> when {
+                smallestPixels >= 900_000L -> listOf(ImageSizeOption.S4K) // >= 1K (~1MP): direct 4K
+                else -> listOf(ImageSizeOption.S1K, ImageSizeOption.S4K)
+            }
+            else -> listOf(effective.imageSize)
+        }
     }
 
     fun validateBatchItem(
