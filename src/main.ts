@@ -20,7 +20,6 @@ import {
   PROMPT_TEMPLATES,
   STUDIO_MODELS,
   TASK_MODES,
-  getResolutionSpec,
 } from './constants';
 import type {
   AspectRatioOption,
@@ -64,25 +63,37 @@ import { expandPromptMatrix, parseBulkPrompts } from './utils/promptMatrix';
 import {
   clearGalleryRecords,
   deleteGalleryRecord,
+  hasInitializedGallery,
   loadAsyncBatchJobs,
+  loadBatchQueue,
   loadGalleryRecords,
+  loadReferences,
   loadSavedApiKey,
+  loadSharedMask,
   loadStudioConfig,
   loadThemePreference,
+  loadWorkspaceDraft,
+  markGalleryInitialized,
   saveApiKey,
   saveAsyncBatchJobs,
+  saveBatchQueue,
+  saveBatchQueueLightSync,
   saveGalleryRecord,
+  saveReferences,
+  saveSharedMask,
   saveStudioConfig,
   saveThemePreference,
+  saveWorkspaceDraft,
+  type StoredActiveTab,
   type ThemePreference,
 } from './utils/storage';
 
-type ActiveTab = 'live-queue' | 'async-batch' | 'gallery';
+type ActiveTab = StoredActiveTab;
 
 class NanoBanana3StudioApp {
   private config: StudioConfig;
   private apiKey = '';
-  private persistApiKey = false;
+  private persistApiKey = true;
   private apiKeyVerified = false;
   private theme: ThemePreference = 'dark';
   private activeTab: ActiveTab = 'live-queue';
@@ -106,6 +117,8 @@ class NanoBanana3StudioApp {
     this.persistApiKey = savedKey.persistInLocal;
     this.theme = loadThemePreference();
     this.asyncJobs = loadAsyncBatchJobs();
+    const draft = loadWorkspaceDraft();
+    this.activeTab = draft.activeTab;
 
     initDialogEnhancements();
 
@@ -123,7 +136,7 @@ class NanoBanana3StudioApp {
       },
       onQueueFollowUpEdit: (record, followUpPrompt) => {
         const item = this.createQueueItem({
-          title: `${record.title} — Follow-up`,
+          title: `${record.title} +`,
           prompt: followUpPrompt,
           useGlobalReferences: false,
           overrides: {
@@ -134,10 +147,11 @@ class NanoBanana3StudioApp {
           },
         });
         this.queue.push(item);
+        this.persistQueue();
         this.switchTab('live-queue');
         this.renderQueue();
         this.updateBadges();
-        showToast('マルチターン追加編集をバッチキューに追加しました。', 'ok');
+        showToast('+1件追加', 'ok');
       },
       onUpdateRecordOutput: async (record) => {
         await saveGalleryRecord(record);
@@ -147,28 +161,104 @@ class NanoBanana3StudioApp {
 
     this.applyTheme(this.theme);
     this.populateStaticControls();
+
+    // Restore synchronous prompt draft & attach toggle immediately before binding events
+    qs<HTMLTextAreaElement>('#composer-prompt').value = draft.prompt;
+    qs<HTMLInputElement>('#composer-attach-global-refs').checked = draft.attachGlobalRefs;
+
     this.bindEvents();
+    this.bindLifecyclePersistence();
     this.syncControlsFromConfig();
     this.updateApiKeyPill();
-    this.updateViewfinderAndHero();
+    this.updateViewfinder();
+    this.updateMatrixPreview();
     this.renderReferenceBank();
     this.renderQueue();
     this.renderAsyncJobs();
+    this.switchTab(this.activeTab, false);
     this.updateBadges();
 
     void this.bootstrapPersistentData();
   }
 
   private async bootstrapPersistentData(): Promise<void> {
-    const stored = await loadGalleryRecords();
-    if (stored.length > 0) {
-      this.gallery = stored;
-    } else {
-      // Seed interactive showcase gallery on first visit so high-graphics studio is immediately explorable
+    const [storedGallery, storedQueue, storedRefs, storedMask] = await Promise.all([
+      loadGalleryRecords(),
+      loadBatchQueue(),
+      loadReferences(),
+      loadSharedMask(),
+    ]);
+
+    if (storedGallery.length > 0) {
+      this.gallery = storedGallery;
+    } else if (!hasInitializedGallery()) {
       this.gallery = buildDemoGalleryRecords();
+      markGalleryInitialized();
+      for (const rec of this.gallery) {
+        void saveGalleryRecord(rec);
+      }
     }
+
+    if (storedQueue.length > 0 && this.queue.length === 0) {
+      this.queue = storedQueue;
+    }
+
+    if (storedRefs.length > 0 && this.references.length === 0) {
+      this.references = storedRefs;
+    }
+
+    if (storedMask && !this.sharedMask) {
+      this.sharedMask = storedMask;
+    }
+
+    this.renderReferenceBank();
+    this.renderQueue();
     this.renderGallery();
+    this.updateMatrixPreview();
     this.updateBadges();
+  }
+
+  private bindLifecyclePersistence(): void {
+    const flushSync = () => {
+      saveBatchQueueLightSync(this.queue);
+      saveStudioConfig(this.config);
+      saveAsyncBatchJobs(this.asyncJobs);
+      this.persistDraft();
+    };
+
+    window.addEventListener('pagehide', flushSync);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushSync();
+    });
+
+    // Only warn if an active API batch is mid-flight; idle tab close persists silently.
+    window.addEventListener('beforeunload', (e) => {
+      flushSync();
+      if (this.batchEngine.isRunning) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
+  }
+
+  private persistQueue(): void {
+    void saveBatchQueue(this.queue);
+  }
+
+  private persistReferences(): void {
+    void saveReferences(this.references);
+  }
+
+  private persistMask(): void {
+    void saveSharedMask(this.sharedMask);
+  }
+
+  private persistDraft(): void {
+    saveWorkspaceDraft({
+      prompt: qs<HTMLTextAreaElement>('#composer-prompt').value,
+      attachGlobalRefs: qs<HTMLInputElement>('#composer-attach-global-refs').checked,
+      activeTab: this.activeTab,
+    });
   }
 
   private applyTheme(pref: ThemePreference): void {
@@ -200,9 +290,11 @@ class NanoBanana3StudioApp {
       modelSelect.appendChild(opt);
     }
 
-    // 2. 7 Task Mode buttons (ultra-minimal icon + 1-word label)
+    // 2. 7 Task Mode buttons (drawer) + compact quick select (composer dock)
     const modeGrid = qs<HTMLElement>('#task-mode-grid');
+    const modeQuick = qs<HTMLSelectElement>('#select-mode-quick');
     modeGrid.innerHTML = '';
+    modeQuick.innerHTML = '';
     for (const mode of TASK_MODES) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -217,19 +309,31 @@ class NanoBanana3StudioApp {
       `;
       btn.addEventListener('click', () => this.setTaskMode(mode.id));
       modeGrid.appendChild(btn);
-    }
 
-    // 3. Aspect ratios
-    const ratioSelect = qs<HTMLSelectElement>('#select-aspect-ratio');
-    ratioSelect.innerHTML = '';
-    for (const r of ASPECT_RATIOS) {
       const opt = document.createElement('option');
-      opt.value = r.value;
-      opt.textContent = r.label;
-      ratioSelect.appendChild(opt);
+      opt.value = mode.id;
+      opt.textContent = mode.shortLabel;
+      modeQuick.appendChild(opt);
     }
 
-    // 4. Prompt Templates
+    // 3. Aspect ratios (both drawer & quick dock)
+    const ratioSelect = qs<HTMLSelectElement>('#select-aspect-ratio');
+    const ratioQuick = qs<HTMLSelectElement>('#select-aspect-ratio-quick');
+    ratioSelect.innerHTML = '';
+    ratioQuick.innerHTML = '';
+    for (const r of ASPECT_RATIOS) {
+      const opt1 = document.createElement('option');
+      opt1.value = r.value;
+      opt1.textContent = r.label;
+      ratioSelect.appendChild(opt1);
+
+      const opt2 = document.createElement('option');
+      opt2.value = r.value;
+      opt2.textContent = r.label;
+      ratioQuick.appendChild(opt2);
+    }
+
+    // 4. Prompt Templates (inside drawer)
     const templateWrap = qs<HTMLElement>('#prompt-template-chips');
     templateWrap.innerHTML = '';
     for (const tpl of PROMPT_TEMPLATES) {
@@ -237,18 +341,21 @@ class NanoBanana3StudioApp {
       btn.type = 'button';
       btn.className = 'chip-btn';
       btn.textContent = tpl.title;
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         this.setTaskMode(tpl.mode);
         this.config.imageSize = tpl.size;
         this.config.aspectRatio = tpl.ratio;
         saveStudioConfig(this.config);
         this.syncControlsFromConfig();
-        this.updateViewfinderAndHero();
+        this.updateViewfinder();
         const promptEl = qs<HTMLTextAreaElement>('#composer-prompt');
         promptEl.value = tpl.prompt;
         this.updateMatrixPreview();
+        this.persistDraft();
+        await this.closeDrawerIfOpen();
+        this.switchTab('live-queue');
         promptEl.focus();
-        showToast(`プリセット「${tpl.title}」を適用しました。`, 'info');
+        showToast(tpl.title, 'info');
       });
       templateWrap.appendChild(btn);
     }
@@ -258,10 +365,10 @@ class NanoBanana3StudioApp {
     safetyGrid.innerHTML = '';
     const thresholds: Array<{ value: SafetyThresholdOption; label: string }> = [
       { value: 'default', label: 'Default' },
-      { value: 'block_low_and_above', label: 'Block Low+' },
-      { value: 'block_medium_and_above', label: 'Block Med+' },
-      { value: 'block_only_high', label: 'Block High Only' },
-      { value: 'block_none', label: 'Block None' },
+      { value: 'block_low_and_above', label: 'Low+' },
+      { value: 'block_medium_and_above', label: 'Med+' },
+      { value: 'block_only_high', label: 'High' },
+      { value: 'block_none', label: 'None' },
       { value: 'off', label: 'Off' },
     ];
     for (const cat of HARM_CATEGORIES) {
@@ -286,6 +393,13 @@ class NanoBanana3StudioApp {
     }
   }
 
+  private async closeDrawerIfOpen(): Promise<void> {
+    const drawer = qs<HTMLDialogElement>('#settings-drawer');
+    if (drawer.open) {
+      await closeStudioDialog(drawer);
+    }
+  }
+
   private bindEvents(): void {
     // Workspace tabs
     document.querySelectorAll<HTMLButtonElement>('[data-view-tab]').forEach((btn) => {
@@ -293,6 +407,16 @@ class NanoBanana3StudioApp {
         const target = btn.dataset.viewTab as ActiveTab;
         if (target) this.switchTab(target);
       });
+    });
+
+    // Settings Slide-Over Drawer
+    const drawer = qs<HTMLDialogElement>('#settings-drawer');
+    qs<HTMLButtonElement>('#btn-open-settings-drawer').addEventListener('click', () => {
+      this.updateViewfinder();
+      drawer.showModal();
+    });
+    qs<HTMLButtonElement>('#btn-close-settings-drawer').addEventListener('click', () => {
+      void closeStudioDialog(drawer);
     });
 
     // Theme toggle
@@ -303,7 +427,7 @@ class NanoBanana3StudioApp {
       this.applyTheme(next);
     });
 
-    // Demo Showcase loader
+    // Demo Showcase loader (inside drawer)
     qs<HTMLButtonElement>('#btn-demo-showcase').addEventListener('click', async () => {
       try {
         const samples = await loadSampleReferenceAssets();
@@ -312,36 +436,43 @@ class NanoBanana3StudioApp {
             this.references.push(s);
           }
         }
+        this.persistReferences();
+
         const demos = buildDemoGalleryRecords();
         const existingTitles = new Set(this.gallery.map((g) => g.title));
         for (const d of demos) {
           if (!existingTitles.has(d.title)) {
             this.gallery.unshift(d);
+            await saveGalleryRecord(d);
           }
         }
         this.renderReferenceBank();
         this.renderGallery();
         this.updateBadges();
-        this.updateViewfinderAndHero();
+        await this.closeDrawerIfOpen();
         this.switchTab('gallery');
-        showToast('サンプル読込完了', 'ok');
+        showToast('読込完了', 'ok');
       } catch (err) {
-        showToast(`エラー: ${String(err)}`, 'error');
+        showToast(String(err), 'error');
       }
     });
 
-    // Control deck change handlers
+    // Model & Mode controls
     qs<HTMLSelectElement>('#select-model').addEventListener('change', (e) => {
       this.config.model = (e.target as HTMLSelectElement).value;
       const meta = STUDIO_MODELS.find((m) => m.id === this.config.model);
       if (meta && !meta.supports8K && this.config.imageSize === '8K') {
         this.config.imageSize = '4K';
-        showToast('最大4Kへ調整', 'info');
+        showToast('4Kへ調整', 'info');
       }
       if (meta && !meta.supports512 && this.config.imageSize === '512') {
         this.config.imageSize = '1K';
       }
       this.persistConfigAndRefresh();
+    });
+
+    qs<HTMLSelectElement>('#select-mode-quick').addEventListener('change', (e) => {
+      this.setTaskMode((e.target as HTMLSelectElement).value as StudioTaskMode);
     });
 
     qs<HTMLInputElement>('#input-layer-count').addEventListener('input', (e) => {
@@ -355,7 +486,12 @@ class NanoBanana3StudioApp {
       saveStudioConfig(this.config);
     });
 
-    qs<HTMLButtonElement>('#btn-open-mask-editor-deck').addEventListener('click', () => {
+    qs<HTMLButtonElement>('#btn-open-mask-editor-deck').addEventListener('click', async () => {
+      await this.closeDrawerIfOpen();
+      this.openMaskEditorForShared();
+    });
+
+    qs<HTMLButtonElement>('#btn-open-mask-inline').addEventListener('click', () => {
       this.openMaskEditorForShared();
     });
 
@@ -372,16 +508,18 @@ class NanoBanana3StudioApp {
       }
     });
 
-    qs<HTMLSelectElement>('#select-aspect-ratio').addEventListener('change', (e) => {
+    const onRatioChange = (e: Event) => {
       this.config.aspectRatio = (e.target as HTMLSelectElement).value as AspectRatioOption;
       this.persistConfigAndRefresh();
-    });
+    };
+    qs<HTMLSelectElement>('#select-aspect-ratio').addEventListener('change', onRatioChange);
+    qs<HTMLSelectElement>('#select-aspect-ratio-quick').addEventListener('change', onRatioChange);
 
     qs<HTMLSelectElement>('#select-mime-type').addEventListener('change', (e) => {
       const nextMime = (e.target as HTMLSelectElement).value as OutputMimeType;
       if (nextMime === 'image/jpeg' && this.config.background === 'transparent') {
         this.config.background = 'opaque';
-        showToast('JPEGは不透明背景へ切替', 'warn');
+        showToast('不透明へ切替', 'warn');
       }
       this.config.mimeType = nextMime;
       this.persistConfigAndRefresh();
@@ -415,6 +553,10 @@ class NanoBanana3StudioApp {
     qs<HTMLInputElement>('#check-include-text').addEventListener('change', (e) => {
       this.config.includeTextModality = (e.target as HTMLInputElement).checked;
       saveStudioConfig(this.config);
+    });
+
+    qs<HTMLInputElement>('#composer-attach-global-refs').addEventListener('change', () => {
+      this.persistDraft();
     });
 
     qs<HTMLInputElement>('#input-concurrency').addEventListener('input', (e) => {
@@ -473,7 +615,7 @@ class NanoBanana3StudioApp {
       saveStudioConfig(this.config);
     });
 
-    // Reference Media Bank upload, drag-drop, and clipboard paste
+    // Reference Media Bank upload, drag-drop on composer card, and clipboard paste
     const refInput = qs<HTMLInputElement>('#input-ref-files');
     const dropzone = qs<HTMLElement>('#ref-dropzone');
 
@@ -489,8 +631,10 @@ class NanoBanana3StudioApp {
       dropzone.classList.add('is-dragover');
     });
 
-    dropzone.addEventListener('dragleave', () => {
-      dropzone.classList.remove('is-dragover');
+    dropzone.addEventListener('dragleave', (e) => {
+      if (!dropzone.contains(e.relatedTarget as Node | null)) {
+        dropzone.classList.remove('is-dragover');
+      }
     });
 
     dropzone.addEventListener('drop', async (e) => {
@@ -531,18 +675,20 @@ class NanoBanana3StudioApp {
             added++;
           }
         }
+        this.persistReferences();
         this.renderReferenceBank();
-        this.updateViewfinderAndHero();
         this.renderQueue();
-        showToast(added > 0 ? `サンプル参考画像を${added}枚追加しました。` : 'サンプル画像はすでに追加済みです。', 'ok');
+        await this.closeDrawerIfOpen();
+        this.switchTab('live-queue');
+        showToast(added > 0 ? `+${added}枚` : '追加済', 'ok');
       } catch (err) {
-        showToast(`サンプル画像の読込失敗: ${String(err)}`, 'error');
+        showToast(String(err), 'error');
       }
     });
 
-    qs<HTMLButtonElement>('#btn-refs-to-batch').addEventListener('click', () => {
+    qs<HTMLButtonElement>('#btn-refs-to-batch').addEventListener('click', async () => {
       if (this.references.length === 0) {
-        showToast('先に参考画像バンクに画像をドロップしてください。', 'warn');
+        showToast('画像を追加', 'warn');
         return;
       }
       const basePrompt = qs<HTMLTextAreaElement>('#composer-prompt').value.trim();
@@ -552,29 +698,36 @@ class NanoBanana3StudioApp {
           prompt:
             this.config.taskMode === 'upscale'
               ? ''
-              : basePrompt || `Enhance and re-render ${ref.name} with studio 8K clarity`,
+              : basePrompt || `Enhance ${ref.name} in 8K studio clarity`,
           referenceIds: [ref.id],
           useGlobalReferences: false,
         });
         this.queue.push(item);
       }
+      this.persistQueue();
+      await this.closeDrawerIfOpen();
       this.switchTab('live-queue');
       this.renderQueue();
       this.updateBadges();
-      showToast(`${this.references.length}枚の画像をそれぞれ独立したバッチジョブに展開しました。`, 'ok');
+      showToast(`+${this.references.length}件`, 'ok');
     });
 
     qs<HTMLButtonElement>('#btn-clear-refs').addEventListener('click', () => {
       this.references = [];
       this.sharedMask = undefined;
+      this.persistReferences();
+      this.persistMask();
       this.renderReferenceBank();
-      this.updateViewfinderAndHero();
+      this.updateMatrixPreview();
       this.renderQueue();
     });
 
     // Prompt composer & matrix preview
     const composerPrompt = qs<HTMLTextAreaElement>('#composer-prompt');
-    composerPrompt.addEventListener('input', () => this.updateMatrixPreview());
+    composerPrompt.addEventListener('input', () => {
+      this.updateMatrixPreview();
+      this.persistDraft();
+    });
     composerPrompt.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.isComposing) {
         e.preventDefault();
@@ -601,17 +754,17 @@ class NanoBanana3StudioApp {
       if (this.batchEngine.isPaused) {
         this.batchEngine.resume();
         btn.textContent = '一時停止';
-        showToast('バッチ処理を再開しました。', 'info');
+        showToast('再開', 'info');
       } else {
         this.batchEngine.pause();
-        btn.textContent = '再開する';
-        showToast('バッチ処理を一時停止しました（実行中の項目完了後に停止）。', 'warn');
+        btn.textContent = '再開';
+        showToast('一時停止', 'warn');
       }
     });
 
     qs<HTMLButtonElement>('#btn-cancel-batch').addEventListener('click', () => {
       this.batchEngine.cancel();
-      showToast('バッチ実行を停止しています...', 'warn');
+      showToast('停止中', 'warn');
     });
 
     qs<HTMLButtonElement>('#btn-retry-failed').addEventListener('click', () => {
@@ -623,16 +776,18 @@ class NanoBanana3StudioApp {
           count++;
         }
       }
+      this.persistQueue();
       this.renderQueue();
       if (count > 0) void this.startLiveBatch();
     });
 
     qs<HTMLButtonElement>('#btn-clear-queue').addEventListener('click', () => {
       if (this.batchEngine.isRunning) {
-        showToast('実行中はキューをクリアできません。先に停止してください。', 'warn');
+        showToast('実行中', 'warn');
         return;
       }
       this.queue = [];
+      this.persistQueue();
       this.renderQueue();
       this.updateBadges();
       this.updateProgressUI({
@@ -672,15 +827,15 @@ class NanoBanana3StudioApp {
     qs<HTMLButtonElement>('#btn-export-zip').addEventListener('click', async () => {
       const target = this.getFilteredGallery();
       if (target.length === 0) {
-        showToast('ZIP出力する画像がありません。', 'warn');
+        showToast('画像なし', 'warn');
         return;
       }
       try {
-        showToast(`${target.length}件の高解像度アセットをZIP圧縮中...`, 'info');
-        await exportGalleryAsZip(target, `nano-banana-3-batch-${new Date().toISOString().slice(0, 10)}.zip`);
-        showToast('ZIPダウンロードが完了しました。', 'ok');
+        showToast('ZIP作成中', 'info');
+        await exportGalleryAsZip(target, `nb3-batch-${new Date().toISOString().slice(0, 10)}.zip`);
+        showToast('ZIP完了', 'ok');
       } catch (err) {
-        showToast(`ZIP作成エラー: ${String(err)}`, 'error');
+        showToast(String(err), 'error');
       }
     });
 
@@ -689,7 +844,7 @@ class NanoBanana3StudioApp {
       await clearGalleryRecords();
       this.renderGallery();
       this.updateBadges();
-      showToast('ギャラリー履歴をクリアしました。', 'info');
+      showToast('削除完了', 'info');
     });
 
     // Dialog openers & forms
@@ -705,7 +860,8 @@ class NanoBanana3StudioApp {
     const persistCheck = qs<HTMLInputElement>('#check-persist-key');
     const verifyBox = qs<HTMLElement>('#api-verify-result');
 
-    const openModal = () => {
+    const openModal = async () => {
+      await this.closeDrawerIfOpen();
       keyInput.value = this.apiKey;
       keyInput.type = 'password';
       toggleVisBtn.setAttribute('aria-pressed', 'false');
@@ -724,8 +880,8 @@ class NanoBanana3StudioApp {
       dialog.showModal();
     };
 
-    qs<HTMLButtonElement>('#btn-open-api-settings').addEventListener('click', openModal);
-    qs<HTMLButtonElement>('#btn-open-safety-from-deck').addEventListener('click', openModal);
+    qs<HTMLButtonElement>('#btn-open-api-settings').addEventListener('click', () => void openModal());
+    qs<HTMLButtonElement>('#btn-open-safety-from-deck').addEventListener('click', () => void openModal());
     qs<HTMLButtonElement>('#btn-close-api-dialog').addEventListener('click', () => {
       void closeStudioDialog(dialog);
     });
@@ -744,7 +900,7 @@ class NanoBanana3StudioApp {
       const testKey = keyInput.value.trim();
       verifyBox.hidden = false;
       verifyBox.dataset.tone = 'info';
-      verifyBox.textContent = 'Google AI Studio APIへ接続確認中...';
+      verifyBox.textContent = '確認中...';
       const result = await verifyGeminiApiKey(testKey);
       this.apiKeyVerified = result.ok;
       verifyBox.dataset.tone = result.ok ? 'ok' : 'error';
@@ -775,7 +931,6 @@ class NanoBanana3StudioApp {
         }
       }
 
-      // Collect labels
       const rows = document.querySelectorAll<HTMLElement>('.label-row');
       this.config.labels = Array.from(rows)
         .map((row) => ({
@@ -786,7 +941,7 @@ class NanoBanana3StudioApp {
 
       this.persistConfigAndRefresh();
       this.updateApiKeyPill();
-      showToast('APIキーおよびスタジオ詳細設定を保存しました。', 'ok');
+      showToast('保存', 'ok');
       void closeStudioDialog(dialog);
     });
   }
@@ -798,9 +953,9 @@ class NanoBanana3StudioApp {
       const row = document.createElement('div');
       row.className = 'label-row';
       row.innerHTML = `
-        <input type="text" class="studio-input studio-input-sm" data-label-key value="${escapeHtml(entry.key)}" placeholder="project" aria-label="ラベルキー" />
-        <input type="text" class="studio-input studio-input-sm" data-label-val value="${escapeHtml(entry.value)}" placeholder="campaign_2026" aria-label="ラベル値" />
-        <button type="button" class="btn-ghost btn-sm" aria-label="ラベル削除">×</button>
+        <input type="text" class="studio-input studio-input-sm" data-label-key value="${escapeHtml(entry.key)}" placeholder="key" aria-label="キー" />
+        <input type="text" class="studio-input studio-input-sm" data-label-val value="${escapeHtml(entry.value)}" placeholder="value" aria-label="値" />
+        <button type="button" class="btn-ghost btn-sm" aria-label="削除">×</button>
       `;
       row.querySelector('button')?.addEventListener('click', () => {
         this.config.labels.splice(idx, 1);
@@ -818,10 +973,11 @@ class NanoBanana3StudioApp {
 
     const updateCount = () => {
       const items = parseBulkPrompts(textarea.value);
-      previewCount.textContent = `${items.length} 件検出`;
+      previewCount.textContent = String(items.length);
     };
 
-    qs<HTMLButtonElement>('#btn-open-bulk-import').addEventListener('click', () => {
+    qs<HTMLButtonElement>('#btn-open-bulk-import').addEventListener('click', async () => {
+      await this.closeDrawerIfOpen();
       updateCount();
       dialog.showModal();
     });
@@ -846,7 +1002,7 @@ class NanoBanana3StudioApp {
       e.preventDefault();
       const parsed = parseBulkPrompts(textarea.value);
       if (parsed.length === 0) {
-        showToast('インポート可能なプロンプトが検出されませんでした。', 'warn');
+        showToast('0件', 'warn');
         return;
       }
 
@@ -867,9 +1023,11 @@ class NanoBanana3StudioApp {
         );
       }
 
+      this.persistQueue();
+      this.switchTab('live-queue');
       this.renderQueue();
       this.updateBadges();
-      showToast(`${parsed.length}件のジョブをバッチキューにインポートしました。`, 'ok');
+      showToast(`+${parsed.length}件`, 'ok');
       textarea.value = '';
       void closeStudioDialog(dialog);
     });
@@ -884,7 +1042,8 @@ class NanoBanana3StudioApp {
       pre.textContent = snippets[this.activeCodeTab];
     };
 
-    qs<HTMLButtonElement>('#btn-open-code').addEventListener('click', () => {
+    qs<HTMLButtonElement>('#btn-open-code').addEventListener('click', async () => {
+      await this.closeDrawerIfOpen();
       renderCode();
       dialog.showModal();
     });
@@ -908,9 +1067,9 @@ class NanoBanana3StudioApp {
     qs<HTMLButtonElement>('#btn-copy-code').addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(pre.textContent ?? '');
-        showToast('コードをクリップボードにコピーしました。', 'ok');
+        showToast('コピー済', 'ok');
       } catch {
-        showToast('クリップボードへのコピーに失敗しました。', 'error');
+        showToast('失敗', 'error');
       }
     });
 
@@ -927,9 +1086,9 @@ class NanoBanana3StudioApp {
       const jsonl = buildBatchJsonlString(this.config, items, this.references);
       downloadBlob(
         new Blob([jsonl], { type: 'application/jsonl;charset=utf-8' }),
-        `nano-banana-3-batch-${new Date().toISOString().slice(0, 10)}.jsonl`,
+        `nb3-batch-${new Date().toISOString().slice(0, 10)}.jsonl`,
       );
-      showToast('Batch API用 JSONL ファイルをダウンロードしました。', 'ok');
+      showToast('JSONL保存', 'ok');
     });
   }
 
@@ -966,7 +1125,8 @@ class NanoBanana3StudioApp {
   private persistConfigAndRefresh(): void {
     saveStudioConfig(this.config);
     this.syncControlsFromConfig();
-    this.updateViewfinderAndHero();
+    this.updateViewfinder();
+    this.updateMatrixPreview();
     this.renderQueue();
   }
 
@@ -975,8 +1135,9 @@ class NanoBanana3StudioApp {
 
     qs<HTMLSelectElement>('#select-model').value = this.config.model;
     qs<HTMLElement>('#deck-api-version-tag').textContent = this.config.apiVersion;
+    qs<HTMLSelectElement>('#select-mode-quick').value = this.config.taskMode;
 
-    // Task mode cards
+    // Task mode buttons in drawer
     document.querySelectorAll<HTMLButtonElement>('.mode-card').forEach((card) => {
       const selected = card.dataset.taskMode === this.config.taskMode;
       card.classList.toggle('is-selected', selected);
@@ -987,6 +1148,7 @@ class NanoBanana3StudioApp {
     qs<HTMLElement>('#subpanel-layer-decompose').hidden = this.config.taskMode !== 'layer_decompose';
     qs<HTMLElement>('#subpanel-perception').hidden = this.config.taskMode !== 'dense_perception';
     qs<HTMLElement>('#subpanel-hard-mask').hidden = this.config.taskMode !== 'hard_mask';
+    qs<HTMLElement>('#composer-mask-bar').hidden = this.config.taskMode !== 'hard_mask';
 
     qs<HTMLInputElement>('#input-layer-count').value = String(this.config.layerCount);
     qs<HTMLOutputElement>('#output-layer-count').textContent = String(this.config.layerCount);
@@ -998,7 +1160,7 @@ class NanoBanana3StudioApp {
     if (pill512) pill512.hidden = !modelMeta.supports512;
     if (pill8k) {
       pill8k.style.opacity = modelMeta.supports8K ? '1' : '0.45';
-      pill8k.title = modelMeta.supports8K ? '8K' : 'NB3専用';
+      pill8k.title = modelMeta.supports8K ? '8K' : 'NB3';
     }
 
     const sizeRadio = document.querySelector<HTMLInputElement>(
@@ -1007,8 +1169,11 @@ class NanoBanana3StudioApp {
     if (sizeRadio) sizeRadio.checked = true;
 
     const ratioSel = qs<HTMLSelectElement>('#select-aspect-ratio');
+    const ratioQuick = qs<HTMLSelectElement>('#select-aspect-ratio-quick');
     ratioSel.value = this.config.aspectRatio;
+    ratioQuick.value = this.config.aspectRatio;
     ratioSel.disabled = this.config.taskMode === 'upscale';
+    ratioQuick.disabled = this.config.taskMode === 'upscale';
 
     qs<HTMLSelectElement>('#select-mime-type').value = this.config.mimeType;
     qs<HTMLSelectElement>('#select-background').value = this.config.background;
@@ -1036,8 +1201,7 @@ class NanoBanana3StudioApp {
     qs<HTMLInputElement>('#input-alpha-threshold').value = String(this.config.alphaCleanupThreshold);
   }
 
-  private updateViewfinderAndHero(): void {
-    const spec = getResolutionSpec(this.config.aspectRatio, this.config.imageSize);
+  private updateViewfinder(): void {
     renderOpticalViewfinder(
       qs<HTMLElement>('#optical-viewfinder'),
       qs<HTMLElement>('#viewfinder-mp-tag'),
@@ -1045,11 +1209,6 @@ class NanoBanana3StudioApp {
       this.config.imageSize,
       this.config.taskMode,
     );
-
-    qs<HTMLElement>('#hero-resolution-readout').textContent =
-      `${this.config.imageSize} · ${spec.width}×${spec.height}`;
-    qs<HTMLElement>('#hero-ref-readout').textContent = `${this.references.length} / 14`;
-    qs<HTMLElement>('#hero-api-readout').textContent = this.config.apiVersion;
   }
 
   private updateApiKeyPill(): void {
@@ -1057,22 +1216,22 @@ class NanoBanana3StudioApp {
     const label = qs<HTMLElement>('#api-key-status-label');
     if (!this.apiKey) {
       dot.dataset.state = 'missing';
-      label.textContent = 'API Key';
+      label.textContent = 'API';
     } else if (this.apiKeyVerified) {
       dot.dataset.state = 'ok';
-      label.textContent = `OK · ${this.apiKey.slice(-4)}`;
+      label.textContent = `OK`;
     } else {
       dot.dataset.state = 'ok';
-      label.textContent = `…${this.apiKey.slice(-4)}`;
+      label.textContent = `API`;
     }
   }
 
-  private switchTab(tab: ActiveTab): void {
+  private switchTab(tab: ActiveTab, persist = true): void {
     this.activeTab = tab;
     const titles: Record<ActiveTab, string> = {
-      'live-queue': 'NANO BANANA 3',
-      'async-batch': 'Batch API | NANO BANANA 3',
-      gallery: 'Gallery | NANO BANANA 3',
+      'live-queue': 'NB3',
+      'async-batch': 'Batch | NB3',
+      gallery: '出力 | NB3',
     };
     document.title = titles[this.activeTab];
     document.querySelectorAll<HTMLButtonElement>('[data-view-tab]').forEach((btn) => {
@@ -1083,19 +1242,29 @@ class NanoBanana3StudioApp {
     qs<HTMLElement>('#view-live-queue').hidden = this.activeTab !== 'live-queue';
     qs<HTMLElement>('#view-async-batch').hidden = this.activeTab !== 'async-batch';
     qs<HTMLElement>('#view-gallery').hidden = this.activeTab !== 'gallery';
+    if (persist) this.persistDraft();
   }
 
   private updateBadges(): void {
-    qs<HTMLElement>('#nav-queue-count').textContent = String(this.queue.length);
-    qs<HTMLElement>('#nav-async-count').textContent = String(this.asyncJobs.length);
-    qs<HTMLElement>('#nav-gallery-count').textContent = String(this.gallery.length);
+    const qBadge = qs<HTMLElement>('#nav-queue-count');
+    qBadge.textContent = String(this.queue.length);
+    qBadge.hidden = this.queue.length === 0;
+
+    const aBadge = qs<HTMLElement>('#nav-async-count');
+    aBadge.textContent = String(this.asyncJobs.length);
+    aBadge.hidden = this.asyncJobs.length === 0;
+
+    const gBadge = qs<HTMLElement>('#nav-gallery-count');
+    gBadge.textContent = String(this.gallery.length);
+    gBadge.hidden = this.gallery.length === 0;
+
     qs<HTMLElement>('#async-queue-badge').textContent = String(this.queue.length);
   }
 
   private async addReferenceFiles(files: File[]): Promise<void> {
     const remaining = 14 - this.references.length;
     if (remaining <= 0) {
-      showToast('参考画像は最大14枚までです。不要な画像を削除してください。', 'warn');
+      showToast('最大14枚', 'warn');
       return;
     }
 
@@ -1107,15 +1276,16 @@ class NanoBanana3StudioApp {
         this.references.push(asset);
         added++;
       } catch (err) {
-        showToast(`${file.name} の読込に失敗: ${String(err)}`, 'error');
+        showToast(String(err), 'error');
       }
     }
 
-    this.renderReferenceBank();
-    this.updateViewfinderAndHero();
-    this.renderQueue();
     if (added > 0) {
-      showToast(`参考画像を${added}枚追加しました（合計 ${this.references.length}/14 枚）。`, 'ok');
+      this.persistReferences();
+      this.renderReferenceBank();
+      this.updateMatrixPreview();
+      this.renderQueue();
+      showToast(`+${added}枚`, 'ok');
     }
   }
 
@@ -1124,7 +1294,7 @@ class NanoBanana3StudioApp {
     output: GeneratedMediaOutput,
   ): Promise<ReferenceAsset | null> {
     if (this.references.length >= 14) {
-      showToast('参考画像バンクが上限（14枚）に達しています。', 'warn');
+      showToast('最大14枚', 'warn');
       return null;
     }
     try {
@@ -1154,30 +1324,31 @@ class NanoBanana3StudioApp {
         dataUrl,
       };
       this.references.push(asset);
+      this.persistReferences();
       this.renderReferenceBank();
-      this.updateViewfinderAndHero();
-      showToast(`「${asset.name}」を参考画像バンクに追加しました。`, 'ok');
+      showToast('参照追加', 'ok');
       return asset;
     } catch (err) {
-      showToast(`参考画像への追加に失敗: ${String(err)}`, 'error');
+      showToast(String(err), 'error');
       return null;
     }
   }
 
   private renderReferenceBank(): void {
-    const emptyEl = qs<HTMLElement>('#ref-dropzone-empty');
+    const stripWrap = qs<HTMLElement>('#ref-strip-wrap');
     const stripEl = qs<HTMLElement>('#ref-strip');
-    qs<HTMLElement>('#ref-bank-counter').textContent = `${this.references.length} / 14`;
+    const counter = qs<HTMLElement>('#ref-bank-counter');
+
+    counter.textContent = `${this.references.length}`;
+    counter.hidden = this.references.length === 0;
 
     if (this.references.length === 0) {
-      emptyEl.hidden = false;
-      stripEl.hidden = true;
+      stripWrap.hidden = true;
       stripEl.innerHTML = '';
       return;
     }
 
-    emptyEl.hidden = true;
-    stripEl.hidden = false;
+    stripWrap.hidden = false;
     stripEl.innerHTML = '';
 
     const roles: Array<{ value: ReferenceRole; label: string }> = [
@@ -1190,21 +1361,17 @@ class NanoBanana3StudioApp {
     ];
 
     for (const asset of this.references) {
-      const card = document.createElement('article');
-      card.className = 'ref-card';
-      card.innerHTML = `
-        <div class="ref-thumb-wrap">
-          <img src="${asset.dataUrl}" alt="${escapeHtml(asset.name)}" />
+      const chip = document.createElement('div');
+      chip.className = 'ref-chip';
+      chip.innerHTML = `
+        <div class="ref-chip-thumb">
+          <img src="${asset.dataUrl}" alt="${escapeHtml(asset.name)}" title="${escapeHtml(asset.name)}" />
           <button type="button" class="ref-remove-btn" aria-label="削除">×</button>
         </div>
-        <div class="ref-card-meta">
-          <span class="ref-card-name" title="${escapeHtml(asset.name)}">${escapeHtml(asset.name)}</span>
-          <span class="ref-card-dims">${asset.width}×${asset.height}</span>
-          <select class="ref-role-select" aria-label="ロール"></select>
-        </div>
+        <select class="ref-role-select" aria-label="ロール"></select>
       `;
 
-      const sel = card.querySelector<HTMLSelectElement>('.ref-role-select')!;
+      const sel = chip.querySelector<HTMLSelectElement>('.ref-role-select')!;
       for (const r of roles) {
         const opt = document.createElement('option');
         opt.value = r.value;
@@ -1214,27 +1381,30 @@ class NanoBanana3StudioApp {
       sel.value = asset.role;
       sel.addEventListener('change', () => {
         asset.role = sel.value as ReferenceRole;
+        this.persistReferences();
       });
 
-      card.querySelector('.ref-remove-btn')?.addEventListener('click', () => {
+      chip.querySelector('.ref-remove-btn')?.addEventListener('click', () => {
         this.references = this.references.filter((r) => r.id !== asset.id);
-        if (this.sharedMask?.baseAssetId === asset.id) this.sharedMask = undefined;
+        if (this.sharedMask?.baseAssetId === asset.id) {
+          this.sharedMask = undefined;
+          this.persistMask();
+        }
+        this.persistReferences();
         this.renderReferenceBank();
-        this.updateViewfinderAndHero();
+        this.updateMatrixPreview();
         this.renderQueue();
       });
 
-      stripEl.appendChild(card);
+      stripEl.appendChild(chip);
     }
 
     if (this.references.length < 14) {
       const addTile = document.createElement('label');
-      addTile.className = 'ref-add-tile';
+      addTile.className = 'ref-add-mini';
       addTile.htmlFor = 'input-ref-files';
-      addTile.innerHTML = `
-        <span style="font-size:1.35rem;line-height:1;">＋</span>
-        <span>+${14 - this.references.length}</span>
-      `;
+      addTile.title = `あと${14 - this.references.length}枚`;
+      addTile.textContent = '＋';
       stripEl.appendChild(addTile);
     }
   }
@@ -1242,12 +1412,14 @@ class NanoBanana3StudioApp {
   private openMaskEditorForShared(preferredAssetId?: string): void {
     this.maskEditor.open(this.references, preferredAssetId, this.sharedMask, (mask) => {
       this.sharedMask = mask;
+      this.persistMask();
       for (const item of this.queue) {
         const mode = item.overrides.taskMode ?? this.config.taskMode;
         if (mode === 'hard_mask' && !item.mask) {
           item.mask = mask;
         }
       }
+      this.persistQueue();
       this.renderQueue();
     });
   }
@@ -1255,15 +1427,20 @@ class NanoBanana3StudioApp {
   private updateMatrixPreview(): void {
     const promptText = qs<HTMLTextAreaElement>('#composer-prompt').value;
     const badge = qs<HTMLElement>('#matrix-preview-badge');
+
     if (this.config.taskMode === 'upscale' && !promptText.trim()) {
-      badge.textContent = `×${Math.max(1, this.references.length)}`;
+      const count = this.references.length;
+      badge.hidden = count <= 1;
+      badge.textContent = `×${count}`;
       return;
     }
+
     const { prompts, truncated, totalCombinations } = expandPromptMatrix(promptText);
     if (prompts.length <= 1) {
-      badge.textContent = String(prompts.length);
+      badge.hidden = true;
     } else {
-      badge.textContent = truncated ? `×${prompts.length} / ${totalCombinations}` : `×${prompts.length}`;
+      badge.hidden = false;
+      badge.textContent = truncated ? `×${prompts.length}/${totalCombinations}` : `×${prompts.length}`;
     }
   }
 
@@ -1287,9 +1464,15 @@ class NanoBanana3StudioApp {
     const rawPrompt = promptEl.value.trim();
     const attachGlobal = qs<HTMLInputElement>('#composer-attach-global-refs').checked;
 
+    // If user clicked "実行" with empty prompt while queue already has items, run existing queue directly!
+    if (runImmediately && !rawPrompt && this.queue.length > 0 && this.config.taskMode !== 'upscale') {
+      void this.startLiveBatch();
+      return;
+    }
+
     if (this.config.taskMode === 'upscale') {
       if (this.references.length === 0) {
-        showToast('参考画像を追加してください', 'warn');
+        showToast('画像を追加', 'warn');
         return;
       }
       const item = this.createQueueItem({
@@ -1300,7 +1483,7 @@ class NanoBanana3StudioApp {
       this.queue.push(item);
     } else {
       if (!rawPrompt && this.config.taskMode !== 'dense_perception') {
-        showToast('プロンプトを入力してください', 'warn');
+        showToast('プロンプト入力', 'warn');
         promptEl.focus();
         return;
       }
@@ -1318,9 +1501,13 @@ class NanoBanana3StudioApp {
       });
       promptEl.value = '';
       this.updateMatrixPreview();
-      showToast(`+${prompts.length}件追加`, 'ok');
+      this.persistDraft();
+      if (!runImmediately) {
+        showToast(`+${prompts.length}件`, 'ok');
+      }
     }
 
+    this.persistQueue();
     this.renderQueue();
     this.updateBadges();
 
@@ -1330,9 +1517,21 @@ class NanoBanana3StudioApp {
   }
 
   private renderQueue(): void {
+    const section = qs<HTMLElement>('#queue-section');
     const list = qs<HTMLElement>('#batch-queue-list');
     const banner = qs<HTMLElement>('#queue-validation-banner');
     const retryBtn = qs<HTMLButtonElement>('#btn-retry-failed');
+    const bar = qs<HTMLProgressElement>('#batch-progress-bar');
+
+    if (this.queue.length === 0) {
+      section.hidden = true;
+      list.innerHTML = '';
+      banner.hidden = true;
+      bar.hidden = true;
+      return;
+    }
+
+    section.hidden = false;
 
     const hasFailures = this.queue.some((it) => it.status === 'failed' || it.status === 'cancelled');
     retryBtn.hidden = !hasFailures || this.batchEngine.isRunning;
@@ -1340,9 +1539,11 @@ class NanoBanana3StudioApp {
     if (!this.batchEngine.isRunning) {
       const completed = this.queue.filter((it) => it.status === 'completed').length;
       const total = this.queue.length;
-      qs<HTMLElement>('#queue-stats-readout').textContent = `${completed} / ${total}`;
-      qs<HTMLElement>('#queue-status-headline').textContent = total === 0 ? 'キュー' : `キュー (${total})`;
-      qs<HTMLProgressElement>('#batch-progress-bar').value = total > 0 ? Math.round((completed / total) * 100) : 0;
+      qs<HTMLElement>('#queue-status-headline').textContent = `${total}件`;
+      qs<HTMLElement>('#queue-stats-readout').textContent = completed > 0 ? `${completed}/${total}` : '';
+      const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+      bar.value = pct;
+      bar.hidden = completed === 0;
     }
 
     const warningSet = new Set<string>();
@@ -1355,162 +1556,137 @@ class NanoBanana3StudioApp {
     if (warningSet.size > 0) {
       banner.hidden = false;
       banner.innerHTML = Array.from(warningSet)
-        .slice(0, 3)
+        .slice(0, 2)
         .map((m) => `<div>• ${escapeHtml(m)}</div>`)
         .join('');
     } else {
       banner.hidden = true;
     }
 
-    if (this.queue.length === 0) {
-      list.innerHTML = `<div class="queue-empty">キューは空です</div>`;
-      return;
-    }
-
     list.innerHTML = '';
     this.queue.forEach((item, idx) => {
       const eff = resolveEffectiveItemConfig(this.config, item, this.references, idx);
-      const card = document.createElement('article');
-      card.className = 'queue-item';
-      card.dataset.status = item.status;
+      const row = document.createElement('article');
+      row.className = 'queue-row';
+      row.dataset.status = item.status;
 
       const thumbOutput = item.result?.outputs[0];
       const thumbHtml = thumbOutput
-        ? `<img src="${thumbOutput.dataUrl}" alt="${escapeHtml(item.title)}" />`
+        ? `<button type="button" class="queue-mini-thumb" data-action="inspect" aria-label="表示"><img src="${thumbOutput.dataUrl}" alt="" /></button>`
         : item.mask
-          ? `<img src="${item.mask.maskDataUrl}" alt="Mask" />`
-          : `<span class="mono-value">${eff.imageSize}</span>`;
+          ? `<span class="queue-mini-thumb"><img src="${item.mask.maskDataUrl}" alt="" /></span>`
+          : '';
 
-      const statusLabelMap: Record<BatchQueueItem['status'], string> = {
-        queued: '待機',
-        running: '実行中',
-        retrying: '再試行',
-        completed: '完了',
-        failed: 'エラー',
-        cancelled: '停止',
-      };
+      const specText = `${eff.imageSize} · ${eff.aspectRatio}${eff.resolvedReferences.length > 0 ? ` · ${eff.resolvedReferences.length}枚` : ''}`;
 
-      card.innerHTML = `
-        <div class="queue-index-col">
-          <span class="queue-num">#${String(idx + 1).padStart(2, '0')}</span>
-          <button type="button" class="queue-thumb-btn" aria-label="${escapeHtml(item.title)}">
-            ${thumbHtml}
-          </button>
-        </div>
-
-        <div class="queue-main-col">
-          <div class="queue-item-head">
-            <input type="text" class="queue-title-input" value="${escapeHtml(item.title)}" aria-label="タイトル" />
-            <span class="status-pill" data-status="${item.status}">${statusLabelMap[item.status]}</span>
-            <span class="mono-tag">${eff.imageSize} · ${eff.aspectRatio}</span>
-            ${eff.resolvedReferences.length > 0 ? `<span class="counter-pill">REF ${eff.resolvedReferences.length}</span>` : ''}
-            ${item.mask ? `<span class="mono-tag">MASK</span>` : ''}
-            ${item.overrides.previousInteractionId ? `<span class="mono-tag">CHAIN</span>` : ''}
-            ${item.result ? `<span class="mono-value">${formatDuration(item.result.durationMs)}</span>` : ''}
-          </div>
-
+      row.innerHTML = `
+        <div class="queue-row-main">
+          <span class="queue-status-dot" data-status="${item.status}" title="${item.status}"></span>
+          ${thumbHtml}
           ${
             eff.taskMode === 'upscale'
-              ? ''
-              : `<textarea class="queue-prompt-input" rows="2" aria-label="プロンプト">${escapeHtml(item.prompt)}</textarea>`
+              ? `<span class="queue-prompt-static">${escapeHtml(item.title)}</span>`
+              : `<input type="text" class="queue-prompt-inline" value="${escapeHtml(item.prompt)}" aria-label="プロンプト" />`
           }
-
-          <div class="queue-item-overrides">
-            <select class="mini-select" data-ov="size" aria-label="解像度">
-              <option value="">${this.config.imageSize}</option>
-              <option value="1K">1K</option>
-              <option value="2K">2K</option>
-              <option value="4K">4K</option>
-              <option value="8K">8K</option>
-            </select>
-            <select class="mini-select" data-ov="ratio" aria-label="比率">
-              <option value="">${this.config.aspectRatio}</option>
-              ${ASPECT_RATIOS.map((r) => `<option value="${r.value}">${r.value}</option>`).join('')}
-            </select>
-            <select class="mini-select" data-ov="mode" aria-label="モード">
-              <option value="">${this.config.taskMode}</option>
-              ${TASK_MODES.map((m) => `<option value="${m.id}">${m.shortLabel}</option>`).join('')}
-            </select>
-            <label class="inline-check">
-              <input type="checkbox" data-ov="globalRefs" ${item.useGlobalReferences ? 'checked' : ''} />
-              <span>参照</span>
-            </label>
-            <button type="button" class="btn-ghost btn-sm" data-action="edit-mask">マスク</button>
+          <span class="queue-spec-tag">${escapeHtml(specText)}</span>
+          <div class="queue-row-actions">
+            <button type="button" class="btn-icon btn-icon-xs" data-action="toggle-opt" aria-label="個別設定" title="個別設定">⋯</button>
+            <button type="button" class="btn-icon btn-icon-xs" data-action="remove" aria-label="削除">×</button>
           </div>
-
-          ${item.error ? `<div class="queue-error-msg">${escapeHtml(item.error)}</div>` : ''}
         </div>
-
-        <div class="queue-actions-col">
-          ${thumbOutput ? `<button type="button" class="btn-secondary btn-sm" data-action="inspect">拡大</button>` : ''}
+        ${item.error ? `<div class="queue-error-msg">${escapeHtml(item.error)}</div>` : ''}
+        <div class="queue-row-options" hidden>
+          <select class="mini-select" data-ov="size" aria-label="解像度">
+            <option value="">${this.config.imageSize}</option>
+            <option value="1K">1K</option>
+            <option value="2K">2K</option>
+            <option value="4K">4K</option>
+            <option value="8K">8K</option>
+          </select>
+          <select class="mini-select" data-ov="ratio" aria-label="比率">
+            <option value="">${this.config.aspectRatio}</option>
+            ${ASPECT_RATIOS.map((r) => `<option value="${r.value}">${r.value}</option>`).join('')}
+          </select>
+          <select class="mini-select" data-ov="mode" aria-label="モード">
+            <option value="">${this.config.taskMode}</option>
+            ${TASK_MODES.map((m) => `<option value="${m.id}">${m.shortLabel}</option>`).join('')}
+          </select>
+          <label class="inline-check">
+            <input type="checkbox" data-ov="globalRefs" ${item.useGlobalReferences ? 'checked' : ''} />
+            <span>参照</span>
+          </label>
+          <button type="button" class="btn-ghost btn-sm" data-action="edit-mask">マスク</button>
           <button type="button" class="btn-ghost btn-sm" data-action="duplicate">複製</button>
-          <button type="button" class="btn-ghost btn-sm" data-action="remove">×</button>
         </div>
       `;
 
-      const titleInput = card.querySelector<HTMLInputElement>('.queue-title-input');
-      titleInput?.addEventListener('change', () => {
-        item.title = titleInput.value.trim() || item.title;
-      });
-
-      const promptInput = card.querySelector<HTMLTextAreaElement>('.queue-prompt-input');
+      const promptInput = row.querySelector<HTMLInputElement>('.queue-prompt-inline');
       promptInput?.addEventListener('change', () => {
         item.prompt = promptInput.value;
+        this.persistQueue();
       });
 
-      const sizeSel = card.querySelector<HTMLSelectElement>('[data-ov="size"]');
+      const optsPanel = row.querySelector<HTMLElement>('.queue-row-options')!;
+      row.querySelector('[data-action="toggle-opt"]')?.addEventListener('click', () => {
+        optsPanel.hidden = !optsPanel.hidden;
+      });
+
+      const sizeSel = row.querySelector<HTMLSelectElement>('[data-ov="size"]');
       if (sizeSel) {
         sizeSel.value = item.overrides.imageSize ?? '';
         sizeSel.addEventListener('change', () => {
           item.overrides.imageSize = (sizeSel.value || undefined) as ImageSizeOption | undefined;
+          this.persistQueue();
           this.renderQueue();
         });
       }
 
-      const ratioSel = card.querySelector<HTMLSelectElement>('[data-ov="ratio"]');
+      const ratioSel = row.querySelector<HTMLSelectElement>('[data-ov="ratio"]');
       if (ratioSel) {
         ratioSel.value = item.overrides.aspectRatio ?? '';
         ratioSel.addEventListener('change', () => {
           item.overrides.aspectRatio = (ratioSel.value || undefined) as AspectRatioOption | undefined;
+          this.persistQueue();
           this.renderQueue();
         });
       }
 
-      const modeSel = card.querySelector<HTMLSelectElement>('[data-ov="mode"]');
+      const modeSel = row.querySelector<HTMLSelectElement>('[data-ov="mode"]');
       if (modeSel) {
         modeSel.value = item.overrides.taskMode ?? '';
         modeSel.addEventListener('change', () => {
           item.overrides.taskMode = (modeSel.value || undefined) as StudioTaskMode | undefined;
+          this.persistQueue();
           this.renderQueue();
         });
       }
 
-      const globalRefsCb = card.querySelector<HTMLInputElement>('[data-ov="globalRefs"]');
+      const globalRefsCb = row.querySelector<HTMLInputElement>('[data-ov="globalRefs"]');
       globalRefsCb?.addEventListener('change', () => {
         item.useGlobalReferences = globalRefsCb.checked;
+        this.persistQueue();
         this.renderQueue();
       });
 
-      card.querySelector('[data-action="edit-mask"]')?.addEventListener('click', () => {
+      row.querySelector('[data-action="edit-mask"]')?.addEventListener('click', () => {
         this.maskEditor.open(this.references, item.referenceIds[0], item.mask, (mask) => {
           item.mask = mask;
           item.overrides.taskMode = 'hard_mask';
+          this.persistQueue();
           this.renderQueue();
         });
       });
 
-      const openInInspector = () => {
-        const rec = this.gallery.find((g) => g.interactionId && g.interactionId === item.result?.interactionId) ??
-          this.gallery.find((g) => g.title === item.title && g.prompt === item.prompt);
-        if (rec) this.inspector.open(rec);
-      };
-
       if (thumbOutput) {
-        card.querySelector('.queue-thumb-btn')?.addEventListener('click', openInInspector);
-        card.querySelector('[data-action="inspect"]')?.addEventListener('click', openInInspector);
+        row.querySelector('[data-action="inspect"]')?.addEventListener('click', () => {
+          const rec =
+            this.gallery.find((g) => g.interactionId && g.interactionId === item.result?.interactionId) ??
+            this.gallery.find((g) => g.title === item.title && g.prompt === item.prompt);
+          if (rec) this.inspector.open(rec);
+        });
       }
 
-      card.querySelector('[data-action="duplicate"]')?.addEventListener('click', () => {
+      row.querySelector('[data-action="duplicate"]')?.addEventListener('click', () => {
         const clone = this.createQueueItem({
           title: `${item.title} (2)`,
           prompt: item.prompt,
@@ -1520,18 +1696,20 @@ class NanoBanana3StudioApp {
           overrides: { ...item.overrides },
         });
         this.queue.splice(idx + 1, 0, clone);
+        this.persistQueue();
         this.renderQueue();
         this.updateBadges();
       });
 
-      card.querySelector('[data-action="remove"]')?.addEventListener('click', () => {
+      row.querySelector('[data-action="remove"]')?.addEventListener('click', () => {
         if (item.status === 'running') return;
         this.queue = this.queue.filter((q) => q.id !== item.id);
+        this.persistQueue();
         this.renderQueue();
         this.updateBadges();
       });
 
-      list.appendChild(card);
+      list.appendChild(row);
     });
   }
 
@@ -1543,16 +1721,17 @@ class NanoBanana3StudioApp {
     const done = stats.completed + stats.failed + stats.cancelled;
     const pct = stats.total > 0 ? Math.round((done / stats.total) * 100) : 0;
     bar.value = pct;
+    bar.hidden = !stats.isRunning && done === 0;
 
     if (stats.isRunning) {
-      headline.textContent = stats.isPaused ? '一時停止' : `実行中 (${stats.running}並列)`;
+      headline.textContent = stats.isPaused ? '一時停止' : `実行中`;
     } else if (stats.total > 0 && done === stats.total) {
-      headline.textContent = stats.failed > 0 ? `完了 (エラー ${stats.failed})` : '完了';
+      headline.textContent = stats.failed > 0 ? `完了 (エラー${stats.failed})` : '完了';
     } else {
-      headline.textContent = stats.total > 0 ? `キュー (${stats.total})` : 'キュー';
+      headline.textContent = `${stats.total}件`;
     }
 
-    readout.textContent = `${stats.completed} / ${stats.total}${stats.elapsedMs > 0 ? ` · ${formatDuration(stats.elapsedMs)}` : ''}`;
+    readout.textContent = `${stats.completed}/${stats.total}${stats.elapsedMs > 0 ? ` · ${formatDuration(stats.elapsedMs)}` : ''}`;
 
     qs<HTMLButtonElement>('#btn-run-batch').hidden = stats.isRunning;
     qs<HTMLButtonElement>('#btn-pause-batch').hidden = !stats.isRunning;
@@ -1561,17 +1740,16 @@ class NanoBanana3StudioApp {
 
   private async startLiveBatch(): Promise<void> {
     if (this.queue.length === 0) {
-      showToast('先にバッチキューへプロンプトまたは画像を追加してください。', 'warn');
+      showToast('キュー空', 'warn');
       return;
     }
 
     if (!this.apiKey) {
-      showToast('先にGoogle AI StudioのAPIキーを設定してください。', 'warn');
+      showToast('API Key未設定', 'warn');
       qs<HTMLButtonElement>('#btn-open-api-settings').click();
       return;
     }
 
-    // Check blocking validation errors before firing API calls
     const errors: string[] = [];
     this.queue.forEach((item, idx) => {
       if (item.status === 'completed') return;
@@ -1584,10 +1762,7 @@ class NanoBanana3StudioApp {
       return;
     }
 
-    showToast(
-      `Nano Banana 3 バッチ処理を開始しました（最大 ${this.config.concurrency} 並列 · ${this.config.imageSize}）。`,
-      'info',
-    );
+    showToast(`実行開始 (${this.config.imageSize})`, 'info');
 
     await this.batchEngine.run(this.apiKey, this.config, this.queue, this.references, {
       onItemUpdate: (item) => {
@@ -1622,17 +1797,19 @@ class NanoBanana3StudioApp {
           this.renderGallery();
           this.updateBadges();
         }
+        this.persistQueue();
         this.renderQueue();
       },
       onProgress: (stats) => {
         this.updateProgressUI(stats);
       },
       onComplete: (stats) => {
+        this.persistQueue();
         this.updateProgressUI(stats);
         this.renderQueue();
         if (stats.completed > 0) {
           showToast(
-            `バッチ処理完了: ${stats.completed}件成功${stats.failed > 0 ? ` / ${stats.failed}件失敗` : ''}（ギャラリーへ保存済）`,
+            stats.failed > 0 ? `完了 ${stats.completed} / 失敗 ${stats.failed}` : `完了 (${stats.completed}件)`,
             stats.failed > 0 ? 'warn' : 'ok',
           );
         }
@@ -1642,12 +1819,12 @@ class NanoBanana3StudioApp {
 
   private async handleSubmitAsyncBatch(): Promise<void> {
     if (!this.apiKey) {
-      showToast('公式 Batch API の利用には Gemini Studio APIキーが必要です。', 'warn');
+      showToast('API Key未設定', 'warn');
       qs<HTMLButtonElement>('#btn-open-api-settings').click();
       return;
     }
     if (this.queue.length === 0) {
-      showToast('送信するバッチアイテムがありません。ライブバッチタブでプロンプトを追加してください。', 'warn');
+      showToast('キュー空', 'warn');
       return;
     }
 
@@ -1657,7 +1834,7 @@ class NanoBanana3StudioApp {
 
     submitBtn.disabled = true;
     try {
-      showToast('公式 Gemini Batch API へ非同期ジョブを送信中...', 'info');
+      showToast('送信中...', 'info');
       const job = await submitAsyncBatchJob(
         this.apiKey,
         displayName,
@@ -1670,7 +1847,7 @@ class NanoBanana3StudioApp {
       saveAsyncBatchJobs(this.asyncJobs);
       this.renderAsyncJobs();
       this.updateBadges();
-      showToast(`非同期バッチジョブを作成しました: ${job.name}`, 'ok');
+      showToast('送信完了', 'ok');
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
     } finally {
@@ -1680,7 +1857,7 @@ class NanoBanana3StudioApp {
 
   private async handleRefreshAsyncJobs(): Promise<void> {
     if (!this.apiKey) {
-      showToast('先にAPIキーを設定してください。', 'warn');
+      showToast('API Key未設定', 'warn');
       return;
     }
     try {
@@ -1689,7 +1866,7 @@ class NanoBanana3StudioApp {
       saveAsyncBatchJobs(this.asyncJobs);
       this.renderAsyncJobs();
       this.updateBadges();
-      showToast(`サーバーから ${serverJobs.length} 件のバッチジョブを同期しました。`, 'ok');
+      showToast(`${serverJobs.length}件同期`, 'ok');
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
     }
@@ -1698,7 +1875,7 @@ class NanoBanana3StudioApp {
   private renderAsyncJobs(): void {
     const list = qs<HTMLElement>('#async-jobs-list');
     if (this.asyncJobs.length === 0) {
-      list.innerHTML = `<div class="queue-empty">ジョブなし</div>`;
+      list.innerHTML = '';
       return;
     }
 
@@ -1720,7 +1897,6 @@ class NanoBanana3StudioApp {
           <div class="queue-item-head">
             <span class="async-job-title">${escapeHtml(job.displayName)}</span>
             <span class="status-pill" data-status="${stateTone}">${escapeHtml(job.state.replace('JOB_STATE_', ''))}</span>
-            <span class="mono-tag">${escapeHtml(job.model || this.config.model)}</span>
           </div>
           <span class="async-job-sub">${escapeHtml(job.name)}${job.requestCount ? ` · ${job.requestCount}` : ''}</span>
           ${job.errorMessage ? `<span class="queue-error-msg">${escapeHtml(job.errorMessage)}</span>` : ''}
@@ -1739,7 +1915,7 @@ class NanoBanana3StudioApp {
           Object.assign(job, record);
           saveAsyncBatchJobs(this.asyncJobs);
           this.renderAsyncJobs();
-          showToast(record.state, 'info');
+          showToast(record.state.replace('JOB_STATE_', ''), 'info');
         } catch (err) {
           showToast(String(err), 'error');
         }
@@ -1757,7 +1933,7 @@ class NanoBanana3StudioApp {
           this.renderGallery();
           this.updateBadges();
           this.switchTab('gallery');
-          showToast(`+${records.length}件取込`, 'ok');
+          showToast(`+${records.length}件`, 'ok');
         } catch (err) {
           showToast(String(err), 'error');
         }
@@ -1769,7 +1945,7 @@ class NanoBanana3StudioApp {
           job.state = 'JOB_STATE_CANCELLED';
           saveAsyncBatchJobs(this.asyncJobs);
           this.renderAsyncJobs();
-          showToast('停止しました', 'warn');
+          showToast('停止', 'warn');
         } catch (err) {
           showToast(String(err), 'error');
         }
@@ -1806,7 +1982,7 @@ class NanoBanana3StudioApp {
     const items = this.getFilteredGallery();
 
     if (items.length === 0) {
-      grid.innerHTML = `<div class="queue-empty" style="grid-column: 1 / -1;">画像なし</div>`;
+      grid.innerHTML = `<div class="empty-whisper">—</div>`;
       return;
     }
 
@@ -1824,18 +2000,14 @@ class NanoBanana3StudioApp {
         <button type="button" class="gallery-media-btn${hasAlpha ? ' has-alpha' : ''}" aria-label="${escapeHtml(rec.title)}">
           <img src="${primary.dataUrl}" alt="${escapeHtml(rec.title)}" loading="lazy" />
           <div class="gallery-overlay-badges">
-            <span class="gal-badge${is8K ? ' gal-badge-8k' : ''}">${escapeHtml(rec.imageSize)} · ${escapeHtml(rec.aspectRatio)}</span>
-            <span class="gal-badge">${rec.outputs.length > 1 ? `${rec.outputs.length}L` : primary.isSvg ? 'SVG' : rec.taskMode.toUpperCase()}</span>
+            <span class="gal-badge${is8K ? ' gal-badge-8k' : ''}">${escapeHtml(rec.imageSize)}</span>
           </div>
         </button>
-        <div class="gallery-card-body">
-          <h3 class="gallery-card-title">${escapeHtml(rec.title)}</h3>
-          <div class="gallery-card-foot">
-            <span>${primary.width > 0 ? `${primary.width}×${primary.height}` : 'VECTOR'}</span>
-            <div class="gallery-card-actions">
-              <button type="button" class="btn-ghost btn-sm" data-gal-action="download">DL</button>
-              <button type="button" class="btn-ghost btn-sm" data-gal-action="delete" aria-label="削除">×</button>
-            </div>
+        <div class="gallery-card-bar">
+          <span class="gallery-card-title">${escapeHtml(rec.title)}</span>
+          <div class="gallery-card-actions">
+            <button type="button" class="btn-ghost btn-sm" data-gal-action="download">DL</button>
+            <button type="button" class="btn-ghost btn-sm" data-gal-action="delete" aria-label="削除">×</button>
           </div>
         </div>
       `;
