@@ -61,6 +61,11 @@ export class OpticalInspectorModal {
   private panY = 0;
   private isPanning = false;
   private panStart = { x: 0, y: 0 };
+  private activePointers = new Map<number, { x: number; y: number }>();
+  private pinchStartDist = 0;
+  private pinchStartZoom = 1;
+  private lastTapTime = 0;
+  private transformRaf = 0;
   private callbacks: InspectorCallbacks;
 
   constructor(callbacks: InspectorCallbacks) {
@@ -122,22 +127,72 @@ export class OpticalInspectorModal {
       { passive: false },
     );
 
+    // Multi-touch 120Hz pinch-to-zoom, pan, and double-tap zoom
     this.stageEl.addEventListener('pointerdown', (e) => {
-      if (!this.compareOverlay.hidden || this.zoom <= 1) return;
-      this.isPanning = true;
-      this.panStart = { x: e.clientX - this.panX, y: e.clientY - this.panY };
+      if (!this.compareOverlay.hidden) return;
+      this.stageEl.setPointerCapture?.(e.pointerId);
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (this.activePointers.size === 2) {
+        this.isPanning = false;
+        const pts = Array.from(this.activePointers.values());
+        this.pinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+        this.pinchStartZoom = this.zoom;
+        this.panSurface.style.willChange = 'transform';
+        return;
+      }
+
+      if (this.activePointers.size === 1) {
+        const now = Date.now();
+        if (now - this.lastTapTime < 280) {
+          this.lastTapTime = 0;
+          if (this.zoom > 1.05) {
+            this.resetTransform();
+          } else {
+            this.setZoom(2.25);
+          }
+          return;
+        }
+        this.lastTapTime = now;
+
+        if (this.zoom > 1) {
+          this.isPanning = true;
+          this.panStart = { x: e.clientX - this.panX, y: e.clientY - this.panY };
+          this.panSurface.style.willChange = 'transform';
+        }
+      }
     });
 
-    window.addEventListener('pointermove', (e) => {
-      if (!this.isPanning) return;
-      this.panX = e.clientX - this.panStart.x;
-      this.panY = e.clientY - this.panStart.y;
-      this.applyTransform();
+    this.stageEl.addEventListener('pointermove', (e) => {
+      if (!this.activePointers.has(e.pointerId)) return;
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (this.activePointers.size === 2 && this.pinchStartDist > 0) {
+        const pts = Array.from(this.activePointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const next = Math.max(0.5, Math.min(4, this.pinchStartZoom * (dist / this.pinchStartDist)));
+        this.setZoom(next);
+        return;
+      }
+
+      if (this.isPanning && this.activePointers.size === 1) {
+        this.panX = e.clientX - this.panStart.x;
+        this.panY = e.clientY - this.panStart.y;
+        this.applyTransform();
+      }
     });
 
-    window.addEventListener('pointerup', () => {
-      this.isPanning = false;
-    });
+    const releasePointer = (e: PointerEvent) => {
+      this.activePointers.delete(e.pointerId);
+      if (this.activePointers.size < 2) this.pinchStartDist = 0;
+      if (this.activePointers.size === 0) {
+        this.isPanning = false;
+        this.panSurface.style.willChange = '';
+      }
+    };
+
+    this.stageEl.addEventListener('pointerup', releasePointer);
+    this.stageEl.addEventListener('pointercancel', releasePointer);
 
     // Backdrop & compare mode switcher
     this.dialog.querySelectorAll<HTMLButtonElement>('[data-backdrop]').forEach((btn) => {
@@ -480,6 +535,10 @@ export class OpticalInspectorModal {
   }
 
   private applyTransform(): void {
-    this.panSurface.style.transform = `translate(${this.panX}px, ${this.panY}px) scale(${this.zoom})`;
+    if (this.transformRaf) return;
+    this.transformRaf = requestAnimationFrame(() => {
+      this.transformRaf = 0;
+      this.panSurface.style.transform = `translate3d(${this.panX}px, ${this.panY}px, 0) scale(${this.zoom})`;
+    });
   }
 }

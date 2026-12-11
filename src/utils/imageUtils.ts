@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import type { GalleryRecord, ReferenceAsset, ReferenceRole } from '../types';
 
 export function generateId(prefix = 'nb3'): string {
@@ -274,6 +273,7 @@ export async function exportGalleryAsZip(
   records: GalleryRecord[],
   archiveName = 'nano-banana-3-batch-export.zip',
 ): Promise<void> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const manifest: Array<Record<string, unknown>> = [];
 
