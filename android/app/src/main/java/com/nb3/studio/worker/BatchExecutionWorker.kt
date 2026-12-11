@@ -15,27 +15,22 @@ import androidx.work.WorkerParameters
 import com.nb3.studio.MainActivity
 import com.nb3.studio.NB3Application
 import com.nb3.studio.R
-import com.nb3.studio.engine.GeminiRequestException
-import com.nb3.studio.engine.RequestBuilder
 import com.nb3.studio.graphics.HighResImageEngine
-import com.nb3.studio.model.BatchItemStatus
-import com.nb3.studio.model.GalleryRecord
+import com.nb3.studio.model.BatchItemOverride
+import com.nb3.studio.model.BatchQueueItem
+import com.nb3.studio.model.ReferenceAsset
+import com.nb3.studio.model.TaskMode
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import java.io.File
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * WorkManager Foreground Service (`dataSync`) for Nano Banana 3 8K parallel batch processing.
- * Survives Xiaomi HyperOS 4 screen-off / background app switching and saves completed 8K outputs
- * directly into UFS 4.1 + MediaStore (`Pictures/NB3`).
+ * Battery-sipping WorkManager Foreground Service (`dataSync`) that exclusively monitors active
+ * Official Gemini Async Batch API jobs (`JOB_STATE_PENDING` / `JOB_STATE_RUNNING`):
+ * - Uses adaptive exponential backoff (10s -> 15s -> 22s -> 30s) over reused HTTP/2 sockets
+ * - Auto-chains 2-stage 8K upscale batches (`2K Batch` -> `8K Batch`, 50% OFF all the way)
+ * - Auto-downloads 8K results, saves losslessly to `Pictures/NB3` via MediaStore, and notifies user
+ * - Releases foreground service immediately once all cloud jobs reach a terminal state
  */
 class BatchExecutionWorker(
     appContext: Context,
@@ -49,7 +44,7 @@ class BatchExecutionWorker(
         ensureNotificationChannel()
         return ForegroundInfo(
             NOTIFICATION_ID,
-            buildNotification(completed = 0, total = 1, activeText = "NB3 バッチ準備中…"),
+            buildNotification("Batch 監視中…"),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
     }
@@ -59,239 +54,214 @@ class BatchExecutionWorker(
         val apiKey = repo.secureKeyStore.loadApiKey()
         if (apiKey.isBlank()) {
             repo.setBatchRunning(false)
-            return Result.failure()
-        }
-
-        val initialState = repo.state.value
-        val runnable = initialState.queue
-            .mapIndexed { idx, item -> idx to item }
-            .filter { (_, item) ->
-                item.status == BatchItemStatus.QUEUED || item.status == BatchItemStatus.FAILED
-            }
-
-        if (runnable.isEmpty()) {
-            repo.setBatchRunning(false)
             return Result.success()
         }
 
-        val totalCount = runnable.size
-        val finishedCount = AtomicInteger(0)
-        val failedCount = AtomicInteger(0)
-
         ensureNotificationChannel()
-        runCatching {
-            setForeground(
-                ForegroundInfo(
-                    NOTIFICATION_ID,
-                    buildNotification(0, totalCount, "0 / $totalCount 処理開始"),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-                ),
-            )
-        }
-
         repo.setBatchRunning(true)
-        val config = initialState.config
-        val references = initialState.references
-        val semaphore = Semaphore(config.concurrency.coerceIn(1, 8))
+
+        var pollDelayMs = 10_000L
+        var totalImported = 0
 
         try {
-            coroutineScope {
-                runnable.map { (orderIndex, item) ->
-                    async(Dispatchers.IO) {
-                        semaphore.withPermit {
-                            if (isStopped) return@withPermit
+            runCatching {
+                setForeground(
+                    ForegroundInfo(
+                        NOTIFICATION_ID,
+                        buildNotification("Google Batch API 処理監視中…"),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                    ),
+                )
+            }
 
-                            val validation = RequestBuilder.validateBatchItem(config, item, references, orderIndex)
-                            val blockingError = validation.firstOrNull { it.isError }
-                            if (blockingError != null) {
-                                failedCount.incrementAndGet()
-                                repo.updateStateAndPersist { st ->
-                                    st.copy(
-                                        queue = st.queue.map { q ->
-                                            if (q.id == item.id) {
-                                                q.copy(status = BatchItemStatus.FAILED, error = blockingError.message)
-                                            } else {
-                                                q
-                                            }
-                                        },
+            while (!isStopped) {
+                val state = repo.state.value
+                val activeJobs = state.asyncJobs.filter { isPendingOrRunning(it.state) && it.name.isNotBlank() }
+                if (activeJobs.isEmpty()) break
+
+                updateNotification("Batch 処理中 (${activeJobs.size}件) · 自動取得待機")
+                var progressed = false
+
+                for (job in activeJobs) {
+                    if (isStopped) break
+                    val updated = runCatching {
+                        repo.apiClient.getAsyncBatchJobStatus(apiKey, job)
+                    }.getOrNull() ?: continue
+
+                    if (updated.state == "JOB_STATE_SUCCEEDED") {
+                        progressed = true
+                        val imported = runCatching {
+                            repo.apiClient.importAsyncBatchJobResults(
+                                apiKey = apiKey,
+                                existingJob = updated,
+                                alphaCleanupThreshold = state.config.alphaCleanupThreshold,
+                            )
+                        }.getOrNull()
+
+                        if (imported != null) {
+                            val chainedTarget = updated.chainedTargetSize
+                            if (chainedTarget != null && imported.records.isNotEmpty()) {
+                                // Stage 1 (e.g. 2K Batch) completed -> auto-chain Stage 2 (8K Batch, 50% OFF!)
+                                val tempStage1Files = mutableListOf<File>()
+                                val stage2Refs = imported.records.flatMapIndexed { recIdx, rec ->
+                                    rec.outputs.mapIndexed { outIdx, out ->
+                                        val f = File(out.filePath)
+                                        tempStage1Files.add(f)
+                                        ReferenceAsset(
+                                            id = "chain_${recIdx}_$outIdx",
+                                            name = f.name,
+                                            mimeType = out.mimeType,
+                                            filePath = f.absolutePath,
+                                            width = out.width,
+                                            height = out.height,
+                                            sizeBytes = f.length(),
+                                        )
+                                    }
+                                }
+                                val stage2Items = stage2Refs.mapIndexed { idx, ref ->
+                                    BatchQueueItem(
+                                        id = "s2_$idx",
+                                        index = idx,
+                                        title = "${updated.displayName} ${chainedTarget.wireValue}",
+                                        prompt = "",
+                                        referenceIds = listOf(ref.id),
+                                        useGlobalReferences = false,
+                                        overrides = BatchItemOverride(
+                                            taskMode = TaskMode.UPSCALE,
+                                            imageSize = chainedTarget,
+                                        ),
                                     )
                                 }
-                                finishedCount.incrementAndGet()
-                                updateProgressNotification(finishedCount.get(), totalCount, item.title)
-                                return@withPermit
-                            }
-
-                            val maxAttempts = config.maxRetries.coerceIn(0, 5) + 1
-                            var attempt = 0
-                            while (attempt < maxAttempts && !isStopped) {
-                                attempt++
-                                repo.updateStateAndPersist { st ->
-                                    st.copy(
-                                        queue = st.queue.map { q ->
-                                            if (q.id == item.id) {
-                                                q.copy(
-                                                    status = if (attempt == 1) BatchItemStatus.RUNNING else BatchItemStatus.RETRYING,
-                                                    statusNote = if (attempt > 1) "再試行 ($attempt/$maxAttempts)…" else null,
-                                                    attempts = attempt,
-                                                    error = null,
-                                                )
-                                            } else {
-                                                q
-                                            }
-                                        },
-                                    )
-                                }
-
-                                try {
-                                    val result = repo.apiClient.executeInteractionItem(
+                                val stage2Result = runCatching {
+                                    repo.apiClient.submitAsyncBatchJob(
                                         apiKey = apiKey,
-                                        config = config,
-                                        item = item,
-                                        allReferences = references,
-                                        orderIndex = orderIndex,
-                                        onStageUpdate = { stageLabel ->
-                                            repo.updateState { st ->
-                                                st.copy(
-                                                    queue = st.queue.map { q ->
-                                                        if (q.id == item.id) q.copy(statusNote = stageLabel) else q
-                                                    },
-                                                )
-                                            }
-                                            updateProgressNotification(
-                                                finishedCount.get(),
-                                                totalCount,
-                                                "${item.title}: $stageLabel",
-                                            )
-                                        },
+                                        displayName = updated.displayName.replace("(1/2)", "(2/2)"),
+                                        config = state.config.copy(
+                                            model = updated.model.ifBlank { state.config.model },
+                                            taskMode = TaskMode.UPSCALE,
+                                            imageSize = chainedTarget,
+                                        ),
+                                        items = stage2Items,
+                                        allReferences = stage2Refs,
+                                        chainedTargetSize = null,
+                                        stageLabel = "${updated.imageSize.wireValue}→${chainedTarget.wireValue} (2/2)",
                                     )
+                                }
+                                // Delete temporary Stage 1 2K files cleanly once uploaded to Stage 2 Batch
+                                tempStage1Files.forEach { runCatching { it.delete() } }
 
-                                    val eff = RequestBuilder.resolveEffectiveItemConfig(config, item, references, orderIndex)
-                                    val savedOutputs = if (config.autoSaveToGallery) {
-                                        result.outputs.mapIndexed { outIdx, out ->
-                                            val savedUri = HighResImageEngine.saveFileToGallery(
+                                stage2Result.onSuccess { stage2Job ->
+                                    repo.updateStateAndPersist { cur ->
+                                        cur.copy(
+                                            asyncJobs = listOf(stage2Job) + cur.asyncJobs.map {
+                                                if (it.name == updated.name) {
+                                                    updated.copy(
+                                                        importedToGallery = true,
+                                                        stageLabel = "2/2へ自動連結済",
+                                                    )
+                                                } else {
+                                                    it
+                                                }
+                                            },
+                                        )
+                                    }
+                                    updateNotification("${chainedTarget.wireValue} Batch (2/2) 自動送信完了")
+                                }.onFailure { err ->
+                                    repo.updateStateAndPersist { cur ->
+                                        cur.copy(
+                                            asyncJobs = cur.asyncJobs.map {
+                                                if (it.name == updated.name) {
+                                                    updated.copy(errorMessage = "2段階目送信失敗: ${err.message}")
+                                                } else {
+                                                    it
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            } else {
+                                // Final Batch succeeded: auto-save to Pictures/NB3 & add to Gallery!
+                                val savedRecords = if (state.config.autoSaveToGallery) {
+                                    imported.records.map { rec ->
+                                        val savedOuts = rec.outputs.mapIndexed { outIdx, out ->
+                                            val uri = HighResImageEngine.saveFileToGallery(
                                                 context = applicationContext,
                                                 sourceFile = File(out.filePath),
                                                 mimeType = out.mimeType,
-                                                displayName = "${item.title}_${eff.imageSize.wireValue}_${outIdx + 1}",
+                                                displayName = "${rec.title}_${rec.imageSize.wireValue}_${outIdx + 1}",
                                             )
-                                            out.copy(savedMediaStoreUri = savedUri?.toString())
+                                            out.copy(savedMediaStoreUri = uri?.toString())
                                         }
-                                    } else {
-                                        result.outputs
+                                        rec.copy(outputs = savedOuts)
                                     }
+                                } else {
+                                    imported.records
+                                }
 
-                                    val finalResult = result.copy(outputs = savedOutputs)
-                                    val baseRefPath = eff.resolvedReferences.firstOrNull()?.filePath
-                                    val galleryRecord = GalleryRecord(
-                                        id = "gal_${UUID.randomUUID().toString().take(12)}",
-                                        title = item.title,
-                                        prompt = item.prompt.ifBlank { eff.taskMode.label },
-                                        model = eff.model,
-                                        taskMode = eff.taskMode,
-                                        imageSize = eff.imageSize,
-                                        aspectRatio = eff.aspectRatio,
-                                        background = eff.background,
-                                        interactionId = finalResult.interactionId,
-                                        outputs = savedOutputs,
-                                        baseReferenceFilePath = baseRefPath,
-                                        textOutput = finalResult.textOutput,
-                                        thoughtSummary = finalResult.thoughtSummary,
-                                        searchQueries = finalResult.searchQueries,
-                                        citations = finalResult.citations,
-                                        usage = finalResult.usage,
-                                        durationMs = finalResult.durationMs,
-                                        sourceEngine = "live-batch",
+                                totalImported += savedRecords.size
+                                val firstError = imported.errors.firstOrNull()
+                                repo.updateStateAndPersist { cur ->
+                                    cur.copy(
+                                        gallery = savedRecords + cur.gallery,
+                                        asyncJobs = cur.asyncJobs.map {
+                                            if (it.name == updated.name) {
+                                                updated.copy(
+                                                    importedToGallery = savedRecords.isNotEmpty(),
+                                                    errorMessage = firstError ?: updated.errorMessage,
+                                                )
+                                            } else {
+                                                it
+                                            }
+                                        },
                                     )
-
-                                    repo.updateStateAndPersist { st ->
-                                        st.copy(
-                                            queue = st.queue.map { q ->
-                                                if (q.id == item.id) {
-                                                    q.copy(
-                                                        status = BatchItemStatus.COMPLETED,
-                                                        statusNote = null,
-                                                        error = null,
-                                                        result = finalResult,
-                                                    )
-                                                } else {
-                                                    q
-                                                }
-                                            },
-                                            gallery = listOf(galleryRecord) + st.gallery,
-                                        )
-                                    }
-                                    break
-                                } catch (cancel: CancellationException) {
-                                    throw cancel
-                                } catch (err: Throwable) {
-                                    val retryable = (err as? GeminiRequestException)?.retryable == true
-                                    if (retryable && attempt < maxAttempts && !isStopped) {
-                                        delay((2_000L * attempt * attempt).coerceAtMost(20_000L))
-                                        continue
-                                    }
-                                    failedCount.incrementAndGet()
-                                    repo.updateStateAndPersist { st ->
-                                        st.copy(
-                                            queue = st.queue.map { q ->
-                                                if (q.id == item.id) {
-                                                    q.copy(
-                                                        status = BatchItemStatus.FAILED,
-                                                        statusNote = null,
-                                                        error = err.message ?: "生成エラー",
-                                                    )
-                                                } else {
-                                                    q
-                                                }
-                                            },
-                                        )
-                                    }
-                                    break
                                 }
                             }
-
-                            val done = finishedCount.incrementAndGet()
-                            updateProgressNotification(done, totalCount, "$done / $totalCount 完了")
+                        }
+                    } else if (updated.state != job.state || updated.errorMessage != job.errorMessage) {
+                        progressed = true
+                        repo.updateStateAndPersist { cur ->
+                            cur.copy(
+                                asyncJobs = cur.asyncJobs.map { if (it.name == updated.name) updated else it },
+                            )
                         }
                     }
-                }.awaitAll()
+                }
+
+                val stillActive = repo.state.value.asyncJobs.any { isPendingOrRunning(it.state) }
+                if (!stillActive) break
+
+                // Adaptive battery-friendly backoff: snappy right after submit/transition, calm while server queues
+                pollDelayMs = if (progressed) 10_000L else (pollDelayMs * 3L / 2L).coerceAtMost(30_000L)
+                delay(pollDelayMs)
             }
 
-            postCompletionNotification(
-                succeeded = totalCount - failedCount.get(),
-                failed = failedCount.get(),
-            )
+            if (totalImported > 0) {
+                postCompletionNotification(totalImported)
+            }
             return Result.success()
         } catch (_: CancellationException) {
-            repo.updateStateAndPersist { st ->
-                st.copy(
-                    queue = st.queue.map { q ->
-                        if (q.status == BatchItemStatus.RUNNING || q.status == BatchItemStatus.RETRYING) {
-                            q.copy(status = BatchItemStatus.CANCELLED, error = "キャンセル")
-                        } else {
-                            q
-                        }
-                    },
-                )
-            }
             return Result.success()
         } finally {
             repo.setBatchRunning(false)
         }
     }
 
+    private fun isPendingOrRunning(state: String): Boolean =
+        state == "JOB_STATE_PENDING" || state == "JOB_STATE_RUNNING" || state == "JOB_STATE_UNSPECIFIED"
+
     private fun ensureNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "NB3 8K バッチ処理",
+            "NB3 公式 Batch 自動取得",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Nano Banana 3 バックグラウンド並列生成の進捗"
+            description = "Nano Banana 3 公式 Async Batch（半額）の自動監視・自動保存"
             setShowBadge(false)
         }
         notificationManager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(completed: Int, total: Int, activeText: String): Notification {
+    private fun buildNotification(text: String): Notification {
         val openIntent = Intent(applicationContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -305,24 +275,21 @@ class BatchExecutionWorker(
 
         return NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle("NB3 バッチ生成 ($completed/$total)")
-            .setContentText(activeText)
+            .setContentTitle("NB3 Batch")
+            .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setProgress(total.coerceAtLeast(1), completed.coerceIn(0, total.coerceAtLeast(1)), false)
             .setContentIntent(openPending)
-            .addAction(0, "停止", cancelPending)
+            .addAction(0, "監視停止", cancelPending)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
 
-    private fun updateProgressNotification(completed: Int, total: Int, text: String) {
-        runCatching {
-            notificationManager.notify(NOTIFICATION_ID, buildNotification(completed, total, text))
-        }
+    private fun updateNotification(text: String) {
+        runCatching { notificationManager.notify(NOTIFICATION_ID, buildNotification(text)) }
     }
 
-    private fun postCompletionNotification(succeeded: Int, failed: Int) {
+    private fun postCompletionNotification(importedCount: Int) {
         val openIntent = Intent(applicationContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -332,11 +299,10 @@ class BatchExecutionWorker(
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val summary = if (failed == 0) "${succeeded}件 完了" else "${succeeded}件 完了 · ${failed}件 エラー"
         val doneNotif = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle("NB3 バッチ完了")
-            .setContentText(summary)
+            .setContentTitle("NB3 Batch 完了")
+            .setContentText("${importedCount}枚を自動取得・保存しました")
             .setAutoCancel(true)
             .setContentIntent(openPending)
             .build()

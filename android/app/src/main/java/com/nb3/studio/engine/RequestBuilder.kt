@@ -5,12 +5,9 @@ import com.nb3.studio.model.BackgroundMode
 import com.nb3.studio.model.BatchQueueItem
 import com.nb3.studio.model.HarmCategory
 import com.nb3.studio.model.ImageSizeOption
-import com.nb3.studio.model.MediaResolutionOption
 import com.nb3.studio.model.OutputMimeType
 import com.nb3.studio.model.ReferenceAsset
-import com.nb3.studio.model.ReferenceRole
 import com.nb3.studio.model.SafetyThresholdOption
-import com.nb3.studio.model.ServiceTierOption
 import com.nb3.studio.model.StudioConfig
 import com.nb3.studio.model.TaskMode
 import com.nb3.studio.model.ThinkingLevelOption
@@ -25,7 +22,6 @@ import kotlinx.serialization.json.putJsonObject
 
 data class EffectiveItemConfig(
     val model: String,
-    val apiVersion: String,
     val taskMode: TaskMode,
     val imageSize: ImageSizeOption,
     val aspectRatio: AspectRatioOption,
@@ -33,14 +29,7 @@ data class EffectiveItemConfig(
     val mimeType: OutputMimeType,
     val thinkingLevel: ThinkingLevelOption,
     val seed: Long?,
-    val previousInteractionId: String?,
     val resolvedReferences: List<ReferenceAsset>,
-)
-
-data class BuiltInteractionRequest(
-    val apiVersion: String,
-    val payload: JsonObject,
-    val effective: EffectiveItemConfig,
 )
 
 data class AsyncBatchEntry(
@@ -48,8 +37,31 @@ data class AsyncBatchEntry(
     val request: JsonObject,
 )
 
+/**
+ * Pure Official Gemini Async Batch API (`models/{model}:batchGenerateContent`) request builder.
+ * Non-batch synchronous execution paths are intentionally absent so every job runs via 50% OFF Batch API.
+ */
 object RequestBuilder {
     private val LAYER_REGEX = Regex("layer|レイヤー|full-canvas", RegexOption.IGNORE_CASE)
+
+    /**
+     * Expands both multi-line batch prompts AND `{A, B}` Cartesian matrix tokens on every line.
+     */
+    fun expandBatchDraftPrompts(rawDraft: String, maxCombinations: Int = 200): List<String> {
+        val lines = rawDraft.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+        if (lines.isEmpty()) return emptyList()
+
+        val expanded = mutableListOf<String>()
+        for (line in lines) {
+            val remaining = maxCombinations - expanded.size
+            if (remaining <= 0) break
+            val res = PromptMatrix.expand(line, maxCombinations = remaining)
+            expanded.addAll(res.prompts)
+        }
+        return expanded
+    }
 
     fun resolveReferencesForItem(
         item: BatchQueueItem,
@@ -120,18 +132,9 @@ object RequestBuilder {
             else -> Unit
         }
 
-        // Official NB3 spec: transparent background + image/jpeg returns 400 INVALID_ARGUMENT
         if (background == BackgroundMode.TRANSPARENT) {
             mimeType = OutputMimeType.PNG
         }
-
-        val requiresV1Beta =
-            config.apiVersion == "v1beta" ||
-                imageSize == ImageSizeOption.S8K ||
-                mimeType == OutputMimeType.PNG ||
-                background != BackgroundMode.AUTO ||
-                taskMode.requiresV1Beta ||
-                item.mask != null
 
         val seed = when {
             item.overrides.hasSeedOverride -> item.overrides.seed
@@ -139,16 +142,8 @@ object RequestBuilder {
             else -> null
         }
 
-        val previousInteractionId =
-            if (taskMode == TaskMode.SVG_LAYERING || taskMode == TaskMode.UPSCALE) {
-                null
-            } else {
-                item.overrides.previousInteractionId
-            }
-
         return EffectiveItemConfig(
             model = config.model,
-            apiVersion = if (requiresV1Beta) "v1beta" else "v1",
             taskMode = taskMode,
             imageSize = imageSize,
             aspectRatio = aspectRatio,
@@ -156,14 +151,13 @@ object RequestBuilder {
             mimeType = mimeType,
             thinkingLevel = thinkingLevel,
             seed = seed,
-            previousInteractionId = previousInteractionId,
             resolvedReferences = resolveReferencesForItem(item, allReferences),
         )
     }
 
     /**
-     * Computes the minimal Nano Banana 3 direct upscale pass sequence so every single pass stays
-     * safely within the API's <=4x upsampling cap (e.g. 1920x1080 -> [2K, 8K], 2048x2048 -> [8K]).
+     * Plans minimal <=4x Nano Banana 3 upscale stages for chained Official Async Batch execution
+     * (e.g. 1920x1080 -> [2K Batch, 8K Batch], 2752x1536 -> [8K Batch]).
      */
     fun resolveUpscaleStages(effective: EffectiveItemConfig): List<ImageSizeOption> {
         if (effective.taskMode != TaskMode.UPSCALE) return listOf(effective.imageSize)
@@ -173,12 +167,12 @@ object RequestBuilder {
         val smallestPixels = measured.minOf { it.width.toLong() * it.height.toLong() }
         return when (effective.imageSize) {
             ImageSizeOption.S8K -> when {
-                smallestPixels >= 3_800_000L -> listOf(ImageSizeOption.S8K) // >= 2K (~4MP): direct 8K
-                smallestPixels >= 240_000L -> listOf(ImageSizeOption.S2K, ImageSizeOption.S8K) // 500px..1080p: 2K -> 8K
-                else -> listOf(ImageSizeOption.S1K, ImageSizeOption.S4K, ImageSizeOption.S8K) // tiny: 1K -> 4K -> 8K
+                smallestPixels >= 3_800_000L -> listOf(ImageSizeOption.S8K)
+                smallestPixels >= 240_000L -> listOf(ImageSizeOption.S2K, ImageSizeOption.S8K)
+                else -> listOf(ImageSizeOption.S1K, ImageSizeOption.S4K, ImageSizeOption.S8K)
             }
             ImageSizeOption.S4K -> when {
-                smallestPixels >= 900_000L -> listOf(ImageSizeOption.S4K) // >= 1K (~1MP): direct 4K
+                smallestPixels >= 900_000L -> listOf(ImageSizeOption.S4K)
                 else -> listOf(ImageSizeOption.S1K, ImageSizeOption.S4K)
             }
             else -> listOf(effective.imageSize)
@@ -195,11 +189,9 @@ object RequestBuilder {
         val eff = resolveEffectiveItemConfig(config, item, allReferences, orderIndex)
         val refs = eff.resolvedReferences
 
-        if (eff.taskMode == TaskMode.UPSCALE) {
-            if (refs.isEmpty()) {
-                issues.add(ValidationIssue(true, "拡大には最低1枚の参考画像が必要です"))
-            }
-        } else if (item.prompt.isBlank() && eff.taskMode != TaskMode.DENSE_PERCEPTION) {
+        if (eff.taskMode == TaskMode.UPSCALE && refs.isEmpty()) {
+            issues.add(ValidationIssue(true, "拡大には最低1枚の参考画像が必要です"))
+        } else if (eff.taskMode != TaskMode.UPSCALE && item.prompt.isBlank() && eff.taskMode != TaskMode.DENSE_PERCEPTION) {
             issues.add(ValidationIssue(true, "プロンプトを入力してください"))
         }
 
@@ -239,249 +231,8 @@ object RequestBuilder {
     }
 
     /**
-     * Builds a 100% spec-compliant Interactions API payload for Nano Banana 3 (v1beta / v1).
-     */
-    fun buildInteractionPayload(
-        config: StudioConfig,
-        item: BatchQueueItem,
-        allReferences: List<ReferenceAsset>,
-        orderIndex: Int = 0,
-        loadFileBase64: (String) -> String,
-    ): BuiltInteractionRequest {
-        val eff = resolveEffectiveItemConfig(config, item, allReferences, orderIndex)
-        val contentBlocks = mutableListOf<JsonObject>()
-
-        // 1. Hard Mask mode: base_image + mask with image_metadata annotations
-        if (eff.taskMode == TaskMode.HARD_MASK && item.mask != null) {
-            val baseAsset = allReferences.firstOrNull { it.id == item.mask.baseAssetId }
-                ?: eff.resolvedReferences.firstOrNull()
-
-            if (baseAsset != null) {
-                contentBlocks.add(
-                    buildJsonObject {
-                        put("type", "image")
-                        put("mime_type", baseAsset.mimeType)
-                        put("data", loadFileBase64(baseAsset.filePath))
-                        putJsonArray("annotations") {
-                            add(
-                                buildJsonObject {
-                                    put("type", "image_metadata")
-                                    put("reference_type", "base_image")
-                                },
-                            )
-                        }
-                        if (baseAsset.resolution != MediaResolutionOption.DEFAULT) {
-                            put("resolution", baseAsset.resolution.wireValue)
-                        }
-                    },
-                )
-            }
-
-            contentBlocks.add(
-                buildJsonObject {
-                    put("type", "image")
-                    put("mime_type", "image/png")
-                    put("data", loadFileBase64(item.mask.maskFilePath))
-                    putJsonArray("annotations") {
-                        add(
-                            buildJsonObject {
-                                put("type", "image_metadata")
-                                put("reference_type", "mask")
-                            },
-                        )
-                    }
-                },
-            )
-
-            for (ref in eff.resolvedReferences) {
-                if (baseAsset != null && ref.id == baseAsset.id) continue
-                if (contentBlocks.size >= 14) break
-                contentBlocks.add(
-                    buildJsonObject {
-                        put("type", "image")
-                        put("mime_type", ref.mimeType)
-                        put("data", loadFileBase64(ref.filePath))
-                        if (ref.resolution != MediaResolutionOption.DEFAULT) {
-                            put("resolution", ref.resolution.wireValue)
-                        }
-                    },
-                )
-            }
-        } else {
-            for (ref in eff.resolvedReferences.take(14)) {
-                contentBlocks.add(
-                    buildJsonObject {
-                        put("type", "image")
-                        put("mime_type", ref.mimeType)
-                        put("data", loadFileBase64(ref.filePath))
-                        if (ref.resolution != MediaResolutionOption.DEFAULT) {
-                            put("resolution", ref.resolution.wireValue)
-                        }
-                        if (ref.role == ReferenceRole.BASE_IMAGE || ref.role == ReferenceRole.MASK) {
-                            putJsonArray("annotations") {
-                                add(
-                                    buildJsonObject {
-                                        put("type", "image_metadata")
-                                        put("reference_type", ref.role.wireValue)
-                                    },
-                                )
-                            }
-                        }
-                    },
-                )
-            }
-        }
-
-        // Optional video reference (NB 2.1 / 3.1 Flash Lite)
-        val videoUri = config.videoReferenceUri.trim()
-        if (videoUri.isNotEmpty() && eff.taskMode != TaskMode.UPSCALE && eff.taskMode != TaskMode.SVG_LAYERING) {
-            contentBlocks.add(
-                buildJsonObject {
-                    put("type", "video")
-                    put("uri", videoUri)
-                    put("mime_type", "video/mp4")
-                },
-            )
-        }
-
-        // Prompt text (strictly omitted for direct upscale!)
-        if (eff.taskMode != TaskMode.UPSCALE) {
-            val promptText = buildEffectivePromptText(config, item, eff.taskMode)
-            if (promptText.isNotEmpty()) {
-                contentBlocks.add(
-                    buildJsonObject {
-                        put("type", "text")
-                        put("text", promptText)
-                    },
-                )
-            }
-        }
-
-        val responseFormat = buildJsonObject {
-            put("type", "image")
-            put("image_size", eff.imageSize.wireValue)
-            if (eff.taskMode != TaskMode.UPSCALE && eff.aspectRatio != AspectRatioOption.AUTO) {
-                put("aspect_ratio", eff.aspectRatio.wireValue)
-            }
-            if (eff.apiVersion == "v1beta") {
-                put("mime_type", eff.mimeType.wireValue)
-                if (eff.background != BackgroundMode.AUTO || eff.taskMode == TaskMode.TRANSPARENT) {
-                    put("background", eff.background.wireValue)
-                }
-            } else if (eff.mimeType == OutputMimeType.JPEG) {
-                put("mime_type", OutputMimeType.JPEG.wireValue)
-            }
-        }
-
-        val imageConfig = buildJsonObject {
-            when (eff.taskMode) {
-                TaskMode.UPSCALE -> put("task", "upscale")
-                TaskMode.SVG_LAYERING -> put("task", "svg_layering")
-                else -> Unit
-            }
-            if (config.personGeneration != "default") {
-                put("person_generation", config.personGeneration)
-            }
-            if (config.prominentPeople != "default") {
-                put("prominent_people", config.prominentPeople)
-            }
-        }
-
-        val generationConfig = buildJsonObject {
-            if (eff.taskMode != TaskMode.UPSCALE) {
-                put("thinking_level", eff.thinkingLevel.wireValue)
-                put("thinking_summaries", config.thinkingSummaries)
-            }
-            eff.seed?.let { put("seed", it) }
-            config.temperature?.let { put("temperature", it) }
-            config.topP?.let { put("top_p", it) }
-            if (imageConfig.isNotEmpty()) {
-                put("image_config", imageConfig)
-            }
-        }
-
-        val payload = buildJsonObject {
-            put("model", eff.model)
-            if (contentBlocks.size == 1 && (contentBlocks[0]["type"] as? JsonPrimitive)?.content == "text") {
-                put("input", (contentBlocks[0]["text"] as JsonPrimitive).content)
-            } else {
-                put("input", buildJsonArray { contentBlocks.forEach(::add) })
-            }
-            putJsonArray("response_modalities") {
-                if (eff.taskMode == TaskMode.UPSCALE || !config.includeTextModality) {
-                    add(JsonPrimitive("image"))
-                } else {
-                    add(JsonPrimitive("text"))
-                    add(JsonPrimitive("image"))
-                }
-            }
-            put("response_format", responseFormat)
-            if (generationConfig.isNotEmpty()) {
-                put("generation_config", generationConfig)
-            }
-            val sys = config.systemInstruction.trim()
-            if (sys.isNotEmpty() && eff.taskMode != TaskMode.UPSCALE) {
-                put("system_instruction", sys)
-            }
-            eff.previousInteractionId?.let { put("previous_interaction_id", it) }
-
-            if (eff.taskMode != TaskMode.UPSCALE && eff.taskMode != TaskMode.SVG_LAYERING) {
-                val searchTypes = buildList {
-                    if (config.enableWebSearch) add("web_search")
-                    if (config.enableImageSearch) add("image_search")
-                }
-                if (searchTypes.isNotEmpty()) {
-                    putJsonArray("tools") {
-                        add(
-                            buildJsonObject {
-                                put("type", "google_search")
-                                putJsonArray("search_types") {
-                                    searchTypes.forEach { add(JsonPrimitive(it)) }
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-
-            if (config.serviceTier != ServiceTierOption.STANDARD) {
-                put("service_tier", config.serviceTier.wireValue)
-            }
-            if (!config.storeInteractions) {
-                put("store", false)
-            }
-
-            val activeSafety = config.safetySettings.entries.filter { it.value != SafetyThresholdOption.DEFAULT }
-            if (activeSafety.isNotEmpty()) {
-                putJsonArray("safety_settings") {
-                    for ((k, v) in activeSafety) {
-                        add(
-                            buildJsonObject {
-                                put("type", k)
-                                put("threshold", v.wireValue)
-                            },
-                        )
-                    }
-                }
-            }
-
-            val cleanLabels = PromptMatrix.sanitizeLabels(config.labels)
-            if (cleanLabels.isNotEmpty()) {
-                putJsonObject("labels") {
-                    for ((k, v) in cleanLabels) put(k, v)
-                }
-            }
-        }
-
-        return BuiltInteractionRequest(
-            apiVersion = eff.apiVersion,
-            payload = payload,
-            effective = eff,
-        )
-    }
-
-    /**
-     * Builds a single entry for the Official Gemini Async Batch API (`models/{model}:batchGenerateContent`).
+     * Builds a single spec-compliant entry for the Official Gemini Async Batch API
+     * (`POST /v1beta/models/{model}:batchGenerateContent`).
      */
     fun buildAsyncBatchEntry(
         config: StudioConfig,
@@ -514,6 +265,18 @@ object RequestBuilder {
                     }
                 },
             )
+            for (ref in eff.resolvedReferences) {
+                if (baseAsset != null && ref.id == baseAsset.id) continue
+                if (parts.size >= 14) break
+                parts.add(
+                    buildJsonObject {
+                        putJsonObject("inlineData") {
+                            put("mimeType", ref.mimeType)
+                            put("data", loadFileBase64(ref.filePath))
+                        }
+                    },
+                )
+            }
         } else {
             for (ref in eff.resolvedReferences.take(14)) {
                 parts.add(

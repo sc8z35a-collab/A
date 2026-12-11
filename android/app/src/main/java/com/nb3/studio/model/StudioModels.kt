@@ -500,6 +500,13 @@ data class AsyncBatchJobRecord(
     val hasInlinedResponses: Boolean = false,
     val errorMessage: String? = null,
     val importedToGallery: Boolean = false,
+    val taskMode: TaskMode = TaskMode.GENERATE,
+    val imageSize: ImageSizeOption = ImageSizeOption.S8K,
+    val aspectRatio: AspectRatioOption = AspectRatioOption.AUTO,
+    val background: BackgroundMode = BackgroundMode.AUTO,
+    val baseReferenceFilePath: String? = null,
+    val chainedTargetSize: ImageSizeOption? = null,
+    val stageLabel: String? = null,
 )
 
 data class ValidationIssue(
@@ -509,7 +516,7 @@ data class ValidationIssue(
 
 @Serializable
 data class StudioPersistedState(
-    val version: Int = 1,
+    val version: Int = 2,
     val config: StudioConfig = StudioConfig(),
     val promptDraft: String = "",
     val references: List<ReferenceAsset> = emptyList(),

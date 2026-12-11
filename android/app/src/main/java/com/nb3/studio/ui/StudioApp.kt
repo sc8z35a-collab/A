@@ -6,16 +6,17 @@ import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -44,7 +45,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -61,20 +61,16 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -90,11 +86,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -103,10 +96,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.nb3.studio.engine.PromptMatrix
+import com.nb3.studio.engine.RequestBuilder
 import com.nb3.studio.model.AspectRatioOption
 import com.nb3.studio.model.AsyncBatchJobRecord
-import com.nb3.studio.model.BatchItemStatus
 import com.nb3.studio.model.BatchQueueItem
 import com.nb3.studio.model.GalleryRecord
 import com.nb3.studio.model.ImageSizeOption
@@ -117,7 +109,10 @@ import com.nb3.studio.model.TaskMode
 import com.nb3.studio.ui.components.ActiveProgressSweep
 import com.nb3.studio.ui.components.ApertureMark
 import com.nb3.studio.ui.components.AsyncFileImage
+import com.nb3.studio.ui.components.LuminousCtaButton
 import com.nb3.studio.ui.components.MinimalChip
+import com.nb3.studio.ui.components.PulsingBeaconDot
+import com.nb3.studio.ui.components.SlidingPillTabBar
 import com.nb3.studio.ui.components.tactileScaleClick
 import com.nb3.studio.ui.theme.LocalStudioPalette
 
@@ -130,9 +125,10 @@ fun StudioApp(
 ) {
     val palette = LocalStudioPalette.current
     val context = LocalContext.current
-    val haptic = LocalHapticFeedback.current
     val state by viewModel.persistedState.collectAsStateWithLifecycle()
-    val isRunning by viewModel.isBatchRunning.collectAsStateWithLifecycle()
+    val isMonitorActive by viewModel.isMonitorActive.collectAsStateWithLifecycle()
+    val isSubmitting by viewModel.isSubmittingBatch.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isRefreshingJobs.collectAsStateWithLifecycle()
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
     val isFullscreen by viewModel.isFullscreen.collectAsStateWithLifecycle()
     val showSettings by viewModel.showSettingsSheet.collectAsStateWithLifecycle()
@@ -141,20 +137,22 @@ fun StudioApp(
     val maskAsset by viewModel.maskEditingAsset.collectAsStateWithLifecycle()
     val apiConfigured by viewModel.apiKeyConfigured.collectAsStateWithLifecycle()
     val toast by viewModel.toastMessage.collectAsStateWithLifecycle()
-    val isAsyncBusy by viewModel.isAsyncBusy.collectAsStateWithLifecycle()
 
-    var inspectingErrorItem by remember { mutableStateOf<BatchQueueItem?>(null) }
+    var inspectingJobError by remember { mutableStateOf<AsyncBatchJobRecord?>(null) }
 
     val inspectingRecord = remember(inspectingId, state.gallery) {
         inspectingId?.let { id -> state.gallery.firstOrNull { it.id == id } }
     }
+    val hasActiveCloudJobs = remember(state.asyncJobs) {
+        state.asyncJobs.any { StudioViewModel.isJobActive(it.state) }
+    }
 
-    // Android 17 Predictive Back handling across overlays & tabs
+    // Android 17 Predictive Back handling across overlays
     BackHandler(
-        enabled = inspectingErrorItem != null || inspectingRecord != null || maskAsset != null || showSettings || showApiDialog || isFullscreen,
+        enabled = inspectingJobError != null || inspectingRecord != null || maskAsset != null || showSettings || showApiDialog || isFullscreen,
     ) {
         when {
-            inspectingErrorItem != null -> inspectingErrorItem = null
+            inspectingJobError != null -> inspectingJobError = null
             maskAsset != null -> viewModel.openMaskEditor(null)
             inspectingRecord != null -> viewModel.openInspector(null)
             showApiDialog -> viewModel.setShowApiDialog(false)
@@ -183,7 +181,7 @@ fun StudioApp(
                 activeTab = activeTab,
                 galleryCount = state.gallery.size,
                 apiConfigured = apiConfigured,
-                isRunning = isRunning,
+                isBusy = isSubmitting || isMonitorActive || hasActiveCloudJobs,
                 isFullscreen = isFullscreen,
                 darkTheme = state.darkTheme,
                 compact = isLandscapeCompact,
@@ -194,29 +192,30 @@ fun StudioApp(
                 onToggleTheme = viewModel::toggleTheme,
             )
 
-            // 120Hz directional parallax + fade tab transition
+            // 120Hz directional parallax + fade transition between Batch and 出力
             AnimatedContent(
                 targetState = activeTab,
                 transitionSpec = {
                     val forward = targetState.ordinal >= initialState.ordinal
-                    val enterOffset = { fullWidth: Int -> if (forward) fullWidth / 14 else -fullWidth / 14 }
-                    val exitOffset = { fullWidth: Int -> if (forward) -fullWidth / 14 else fullWidth / 14 }
-                    (fadeIn(tween(210, easing = FastOutSlowInEasing)) +
-                        slideInHorizontally(tween(230, easing = FastOutSlowInEasing), enterOffset))
+                    val enterOffset = { fullWidth: Int -> if (forward) fullWidth / 12 else -fullWidth / 12 }
+                    val exitOffset = { fullWidth: Int -> if (forward) -fullWidth / 12 else fullWidth / 12 }
+                    (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                        slideInHorizontally(tween(240, easing = FastOutSlowInEasing), enterOffset))
                         .togetherWith(
                             fadeOut(tween(150)) +
-                                slideOutHorizontally(tween(190, easing = FastOutSlowInEasing), exitOffset),
+                                slideOutHorizontally(tween(200, easing = FastOutSlowInEasing), exitOffset),
                         )
                 },
-                label = "tabTransition",
+                label = "mainTabTransition",
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
             ) { tab ->
                 when (tab) {
-                    StudioTab.CREATE -> CreateStage(
+                    StudioTab.BATCH -> BatchWorkspaceStage(
                         state = state,
-                        isRunning = isRunning,
+                        isSubmitting = isSubmitting,
+                        isRefreshing = isRefreshing,
                         isLandscape = isLandscapeCompact,
                         onPromptChange = viewModel::updatePromptDraft,
                         onPickReferences = onPickReferences,
@@ -226,46 +225,18 @@ fun StudioApp(
                         onSelectSize = { size -> viewModel.updateConfig { it.copy(imageSize = size) } },
                         onSelectRatio = { ratio -> viewModel.updateConfig { it.copy(aspectRatio = ratio) } },
                         onSelectMode = { mode -> viewModel.updateConfig { it.copy(taskMode = mode) } },
-                        onEnqueue = { viewModel.enqueueDraft(clearDraft = true) },
-                        onRunOrStop = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            if (isRunning) {
-                                viewModel.stopBatch()
-                            } else {
-                                onEnsureNotificationPermission()
-                                viewModel.executeBatch()
-                            }
-                        },
-                        onRemoveQueueItem = viewModel::removeQueueItem,
-                        onRetryQueueItem = {
+                        onEnqueue = { viewModel.enqueueDraftToBatch(clearDraft = true) },
+                        onSubmitBatch = {
                             onEnsureNotificationPermission()
-                            viewModel.retryQueueItem(it)
+                            viewModel.submitOfficialBatch()
                         },
-                        onClearCompleted = viewModel::clearCompletedQueue,
-                        onClearAll = viewModel::clearAllQueue,
-                        onOpenGalleryResult = { item ->
-                            val match = state.gallery.firstOrNull { g ->
-                                item.result?.interactionId != null && g.interactionId == item.result.interactionId
-                            } ?: state.gallery.firstOrNull { it.title == item.title }
-                            if (match != null) {
-                                viewModel.openInspector(match.id)
-                            } else {
-                                viewModel.setTab(StudioTab.GALLERY)
-                            }
-                        },
-                        onInspectError = { item -> inspectingErrorItem = item },
-                    )
-
-                    StudioTab.ASYNC_BATCH -> AsyncBatchStage(
-                        queueCount = state.queue.size,
-                        hasPrompt = state.promptDraft.isNotBlank(),
-                        jobs = state.asyncJobs,
-                        busy = isAsyncBusy,
-                        onSubmit = viewModel::submitAsyncBatch,
-                        onRefresh = viewModel::refreshAsyncBatches,
-                        onImport = viewModel::importAsyncBatchResults,
-                        onCancel = viewModel::cancelAsyncBatch,
-                        onDelete = viewModel::deleteAsyncBatch,
+                        onRemoveStagedItem = viewModel::removeQueueItem,
+                        onClearStagedQueue = viewModel::clearStagingQueue,
+                        onRefreshJobs = viewModel::refreshAsyncBatches,
+                        onImportJob = viewModel::importAsyncBatchResults,
+                        onCancelJob = viewModel::cancelAsyncBatch,
+                        onDeleteJob = viewModel::deleteAsyncBatch,
+                        onInspectJobError = { inspectingJobError = it },
                     )
 
                     StudioTab.GALLERY -> GalleryStage(
@@ -281,7 +252,7 @@ fun StudioApp(
         AnimatedVisibility(
             visible = toast != null,
             enter = fadeIn(tween(180)) + slideInVertically(
-                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
                 initialOffsetY = { it / 2 },
             ),
             exit = fadeOut(tween(150)) + slideOutVertically(targetOffsetY = { it / 2 }),
@@ -335,21 +306,16 @@ fun StudioApp(
         )
     }
 
-    // Full Error Detail Dialog (tap any failed queue row to read complete message / copy / retry)
-    inspectingErrorItem?.let { failedItem ->
-        ErrorDetailDialog(
-            item = failedItem,
+    // Full Error Detail Dialog for failed cloud Batch jobs
+    inspectingJobError?.let { job ->
+        BatchErrorDialog(
+            job = job,
             onCopy = {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("NB3 Error", failedItem.error.orEmpty()))
+                cm.setPrimaryClip(ClipData.newPlainText("NB3 Batch Error", job.errorMessage.orEmpty()))
                 viewModel.showToast("エラー内容をコピーしました")
             },
-            onRetry = {
-                inspectingErrorItem = null
-                onEnsureNotificationPermission()
-                viewModel.retryQueueItem(failedItem.id)
-            },
-            onDismiss = { inspectingErrorItem = null },
+            onDismiss = { inspectingJobError = null },
         )
     }
 
@@ -357,10 +323,10 @@ fun StudioApp(
     AnimatedVisibility(
         visible = inspectingRecord != null,
         enter = fadeIn(tween(200)) + scaleIn(
-            initialScale = 0.96f,
+            initialScale = 0.95f,
             animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
         ),
-        exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.97f, animationSpec = tween(160)),
+        exit = fadeOut(tween(160)) + scaleOut(targetScale = 0.96f, animationSpec = tween(160)),
     ) {
         inspectingRecord?.let { rec ->
             InspectorOverlay(
@@ -368,7 +334,6 @@ fun StudioApp(
                 onDismiss = { viewModel.openInspector(null) },
                 onSaveToGallery = { out -> viewModel.saveOutputToGallery(out, rec.title) },
                 onReuseAsReference = { out -> viewModel.reuseOutputAsReference(out, rec.title) },
-                onFollowUpEdit = { prompt -> viewModel.queueFollowUpEdit(rec, prompt) },
                 onDelete = { viewModel.deleteGalleryRecord(rec.id) },
             )
         }
@@ -394,10 +359,9 @@ fun StudioApp(
 }
 
 @Composable
-private fun ErrorDetailDialog(
-    item: BatchQueueItem,
+private fun BatchErrorDialog(
+    job: AsyncBatchJobRecord,
     onCopy: () -> Unit,
-    onRetry: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalStudioPalette.current
@@ -418,7 +382,7 @@ private fun ErrorDetailDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = item.title,
+                        text = job.displayName,
                         color = palette.textPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -440,7 +404,7 @@ private fun ErrorDetailDialog(
                         .heightIn(max = 260.dp),
                 ) {
                     Text(
-                        text = item.error.orEmpty(),
+                        text = job.errorMessage.orEmpty(),
                         color = palette.rose,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
@@ -453,23 +417,9 @@ private fun ErrorDetailDialog(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    horizontalArrangement = Arrangement.End,
                 ) {
                     MinimalChip(label = "コピー", onClick = onCopy)
-                    Button(
-                        onClick = onRetry,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.accent,
-                            contentColor = palette.onAccent,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier.height(34.dp),
-                    ) {
-                        Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("再実行", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
                 }
             }
         }
@@ -481,7 +431,7 @@ private fun StudioTopBar(
     activeTab: StudioTab,
     galleryCount: Int,
     apiConfigured: Boolean,
-    isRunning: Boolean,
+    isBusy: Boolean,
     isFullscreen: Boolean,
     darkTheme: Boolean,
     compact: Boolean,
@@ -493,6 +443,12 @@ private fun StudioTopBar(
 ) {
     val palette = LocalStudioPalette.current
     val height = if (compact) 44.dp else 54.dp
+    val labels = remember(galleryCount) {
+        listOf(
+            "Batch",
+            if (galleryCount > 0) "出力 $galleryCount" else "出力",
+        )
+    }
 
     Row(
         modifier = Modifier
@@ -506,51 +462,14 @@ private fun StudioTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ApertureMark(size = if (compact) 22.dp else 26.dp, spinning = isRunning)
+            ApertureMark(size = if (compact) 22.dp else 26.dp, spinning = isBusy)
 
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = palette.surface,
-                border = BorderStroke(1.dp, palette.border),
-            ) {
-                Row(
-                    modifier = Modifier.padding(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    StudioTab.entries.forEach { tab ->
-                        val selected = tab == activeTab
-                        val tabBg by animateColorAsState(
-                            targetValue = if (selected) palette.accentSoft else Color.Transparent,
-                            animationSpec = tween(200),
-                            label = "tabBg",
-                        )
-                        val tabText by animateColorAsState(
-                            targetValue = if (selected) palette.accent else palette.textSecondary,
-                            animationSpec = tween(200),
-                            label = "tabText",
-                        )
-                        val label = if (tab == StudioTab.GALLERY && galleryCount > 0) {
-                            "${tab.label} $galleryCount"
-                        } else {
-                            tab.label
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(tabBg)
-                                .tactileScaleClick(pressedScale = 0.94f) { onSelectTab(tab) }
-                                .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                text = label,
-                                color = tabText,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            )
-                        }
-                    }
-                }
-            }
+            SlidingPillTabBar(
+                labels = labels,
+                selectedIndex = activeTab.ordinal,
+                onSelect = { idx -> onSelectTab(StudioTab.entries[idx]) },
+                compact = compact,
+            )
         }
 
         Row(
@@ -565,10 +484,7 @@ private fun StudioTopBar(
                 padding = PaddingValues(horizontal = 9.dp, vertical = 5.dp),
             )
 
-            IconButton(
-                onClick = onToggleFullscreen,
-                modifier = Modifier.size(34.dp),
-            ) {
+            IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(34.dp)) {
                 Icon(
                     imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                     contentDescription = "全画面",
@@ -577,10 +493,7 @@ private fun StudioTopBar(
                 )
             }
 
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.size(34.dp),
-            ) {
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.Tune,
                     contentDescription = "設定",
@@ -589,10 +502,7 @@ private fun StudioTopBar(
                 )
             }
 
-            IconButton(
-                onClick = onToggleTheme,
-                modifier = Modifier.size(34.dp),
-            ) {
+            IconButton(onClick = onToggleTheme, modifier = Modifier.size(34.dp)) {
                 Icon(
                     imageVector = if (darkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                     contentDescription = "テーマ",
@@ -605,9 +515,10 @@ private fun StudioTopBar(
 }
 
 @Composable
-private fun CreateStage(
+private fun BatchWorkspaceStage(
     state: StudioPersistedState,
-    isRunning: Boolean,
+    isSubmitting: Boolean,
+    isRefreshing: Boolean,
     isLandscape: Boolean,
     onPromptChange: (String) -> Unit,
     onPickReferences: () -> Unit,
@@ -618,15 +529,19 @@ private fun CreateStage(
     onSelectRatio: (AspectRatioOption) -> Unit,
     onSelectMode: (TaskMode) -> Unit,
     onEnqueue: () -> Unit,
-    onRunOrStop: () -> Unit,
-    onRemoveQueueItem: (String) -> Unit,
-    onRetryQueueItem: (String) -> Unit,
-    onClearCompleted: () -> Unit,
-    onClearAll: () -> Unit,
-    onOpenGalleryResult: (BatchQueueItem) -> Unit,
-    onInspectError: (BatchQueueItem) -> Unit,
+    onSubmitBatch: () -> Unit,
+    onRemoveStagedItem: (String) -> Unit,
+    onClearStagedQueue: () -> Unit,
+    onRefreshJobs: () -> Unit,
+    onImportJob: (AsyncBatchJobRecord) -> Unit,
+    onCancelJob: (String) -> Unit,
+    onDeleteJob: (String) -> Unit,
+    onInspectJobError: (AsyncBatchJobRecord) -> Unit,
 ) {
+    val hasListContent = state.queue.isNotEmpty() || state.asyncJobs.isNotEmpty()
+
     if (isLandscape) {
+        // POCO F7 Landscape: clean 2-column split (Batch Composer left, Staging + Cloud Batch Jobs right)
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -635,14 +550,14 @@ private fun CreateStage(
         ) {
             Box(
                 modifier = Modifier
-                    .weight(if (state.queue.isEmpty()) 1f else 1.15f)
+                    .weight(if (hasListContent) 1.1f else 1f)
                     .fillMaxHeight()
                     .verticalScroll(rememberScrollState()),
-                contentAlignment = if (state.queue.isEmpty()) Alignment.Center else Alignment.TopCenter,
+                contentAlignment = if (hasListContent) Alignment.TopCenter else Alignment.Center,
             ) {
-                ComposerCard(
+                BatchComposerCard(
                     state = state,
-                    isRunning = isRunning,
+                    isSubmitting = isSubmitting,
                     compact = true,
                     onPromptChange = onPromptChange,
                     onPickReferences = onPickReferences,
@@ -653,37 +568,41 @@ private fun CreateStage(
                     onSelectRatio = onSelectRatio,
                     onSelectMode = onSelectMode,
                     onEnqueue = onEnqueue,
-                    onRunOrStop = onRunOrStop,
-                    modifier = Modifier.fillMaxWidth(if (state.queue.isEmpty()) 0.78f else 1f),
+                    onSubmitBatch = onSubmitBatch,
+                    modifier = Modifier.fillMaxWidth(if (hasListContent) 1f else 0.78f),
                 )
             }
 
-            if (state.queue.isNotEmpty()) {
-                QueuePanel(
-                    queue = state.queue,
-                    onRemove = onRemoveQueueItem,
-                    onRetry = onRetryQueueItem,
-                    onClearCompleted = onClearCompleted,
-                    onClearAll = onClearAll,
-                    onOpenResult = onOpenGalleryResult,
-                    onInspectError = onInspectError,
+            if (hasListContent) {
+                BatchMonitorList(
+                    stagedQueue = state.queue,
+                    cloudJobs = state.asyncJobs,
+                    isRefreshing = isRefreshing,
+                    onRemoveStaged = onRemoveStagedItem,
+                    onClearStaged = onClearStagedQueue,
+                    onRefreshJobs = onRefreshJobs,
+                    onImportJob = onImportJob,
+                    onCancelJob = onCancelJob,
+                    onDeleteJob = onDeleteJob,
+                    onInspectJobError = onInspectJobError,
                     modifier = Modifier
-                        .weight(0.85f)
+                        .weight(0.9f)
                         .fillMaxHeight(),
                 )
             }
         }
     } else {
+        // POCO F7 Portrait: serene centered composer when clean, or composer + live cloud batch list below
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 14.dp),
-            verticalArrangement = if (state.queue.isEmpty()) Arrangement.Center else Arrangement.Top,
+            verticalArrangement = if (hasListContent) Arrangement.Top else Arrangement.Center,
         ) {
-            Spacer(Modifier.height(if (state.queue.isEmpty()) 0.dp else 6.dp))
-            ComposerCard(
+            Spacer(Modifier.height(if (hasListContent) 6.dp else 0.dp))
+            BatchComposerCard(
                 state = state,
-                isRunning = isRunning,
+                isSubmitting = isSubmitting,
                 compact = false,
                 onPromptChange = onPromptChange,
                 onPickReferences = onPickReferences,
@@ -694,33 +613,50 @@ private fun CreateStage(
                 onSelectRatio = onSelectRatio,
                 onSelectMode = onSelectMode,
                 onEnqueue = onEnqueue,
-                onRunOrStop = onRunOrStop,
+                onSubmitBatch = onSubmitBatch,
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            if (state.queue.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                QueuePanel(
-                    queue = state.queue,
-                    onRemove = onRemoveQueueItem,
-                    onRetry = onRetryQueueItem,
-                    onClearCompleted = onClearCompleted,
-                    onClearAll = onClearAll,
-                    onOpenResult = onOpenGalleryResult,
-                    onInspectError = onInspectError,
+            if (hasListContent) {
+                Spacer(Modifier.height(10.dp))
+                BatchMonitorList(
+                    stagedQueue = state.queue,
+                    cloudJobs = state.asyncJobs,
+                    isRefreshing = isRefreshing,
+                    onRemoveStaged = onRemoveStagedItem,
+                    onClearStaged = onClearStagedQueue,
+                    onRefreshJobs = onRefreshJobs,
+                    onImportJob = onImportJob,
+                    onCancelJob = onCancelJob,
+                    onDeleteJob = onDeleteJob,
+                    onInspectJobError = onInspectJobError,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                 )
+            } else {
+                // Subtle single refresh chip only when clean so users can pull existing cloud jobs
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MinimalChip(
+                        label = if (isRefreshing) "同期中…" else "Batch同期",
+                        onClick = onRefreshJobs,
+                        padding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ComposerCard(
+private fun BatchComposerCard(
     state: StudioPersistedState,
-    isRunning: Boolean,
+    isSubmitting: Boolean,
     compact: Boolean,
     onPromptChange: (String) -> Unit,
     onPickReferences: () -> Unit,
@@ -731,7 +667,7 @@ private fun ComposerCard(
     onSelectRatio: (AspectRatioOption) -> Unit,
     onSelectMode: (TaskMode) -> Unit,
     onEnqueue: () -> Unit,
-    onRunOrStop: () -> Unit,
+    onSubmitBatch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalStudioPalette.current
@@ -739,22 +675,14 @@ private fun ComposerCard(
     val modelMeta = remember(config.model) {
         STUDIO_MODELS.firstOrNull { it.id == config.model } ?: STUDIO_MODELS.first()
     }
-    val matrixCount = remember(state.promptDraft) {
-        if (state.promptDraft.contains('{')) PromptMatrix.expand(state.promptDraft).totalCombinations else 0
+    val draftCount = remember(state.promptDraft) {
+        if (state.promptDraft.isBlank()) 0 else RequestBuilder.expandBatchDraftPrompts(state.promptDraft).size
     }
-    val pendingCount = remember(state.queue) {
-        state.queue.count { it.status == BatchItemStatus.QUEUED || it.status == BatchItemStatus.FAILED }
-    }
+    val totalToSubmit = state.queue.size + draftCount
 
     var showSizeMenu by remember { mutableStateOf(false) }
     var showRatioMenu by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
-
-    val ctaBg by animateColorAsState(
-        targetValue = if (isRunning) palette.rose else palette.accent,
-        animationSpec = tween(200),
-        label = "ctaBg",
-    )
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -771,11 +699,11 @@ private fun ComposerCard(
             modifier = Modifier.padding(if (compact) 12.dp else 14.dp),
             verticalArrangement = Arrangement.spacedBy(if (compact) 9.dp else 11.dp),
         ) {
-            // Minimal borderless prompt input
+            // Minimal borderless multi-line + matrix batch prompt input
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = if (compact) 64.dp else 96.dp, max = if (compact) 110.dp else 180.dp),
+                    .heightIn(min = if (compact) 64.dp else 94.dp, max = if (compact) 112.dp else 175.dp),
             ) {
                 BasicTextField(
                     value = state.promptDraft,
@@ -791,9 +719,9 @@ private fun ComposerCard(
                         if (state.promptDraft.isEmpty()) {
                             Text(
                                 text = when (config.taskMode) {
-                                    TaskMode.UPSCALE -> "参考画像を自動最適化アップスケール"
+                                    TaskMode.UPSCALE -> "画像を Batch 自動アップスケール"
                                     TaskMode.HARD_MASK -> "マスク内（白）の変更内容を入力"
-                                    else -> "プロンプト（{A, B} で一括展開）"
+                                    else -> "プロンプト（改行・{A, B} で複数一括）"
                                 },
                                 color = palette.textMuted,
                                 fontSize = 14.sp,
@@ -804,8 +732,14 @@ private fun ComposerCard(
                 )
             }
 
-            // Inline Reference Strip with smooth spring item animations
-            if (state.references.isNotEmpty()) {
+            // Inline Reference Strip with smooth spring reveal
+            AnimatedVisibility(
+                visible = state.references.isNotEmpty(),
+                enter = fadeIn(tween(180)) + expandVertically(
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                ),
+                exit = fadeOut(tween(140)) + shrinkVertically(),
+            ) {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -836,7 +770,7 @@ private fun ComposerCard(
                         1.dp,
                         if (state.references.isNotEmpty()) palette.accent.copy(alpha = 0.6f) else palette.border,
                     ),
-                    modifier = Modifier.tactileScaleClick(pressedScale = 0.95f, onClick = onPickReferences),
+                    modifier = Modifier.tactileScaleClick(pressedScale = 0.945f, onClick = onPickReferences),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -925,9 +859,9 @@ private fun ComposerCard(
 
                 Spacer(Modifier.weight(1f))
 
-                if (matrixCount > 1) {
+                if (draftCount > 1) {
                     Text(
-                        text = "×$matrixCount",
+                        text = "×$draftCount",
                         color = palette.accent,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
@@ -936,60 +870,280 @@ private fun ComposerCard(
                 }
             }
 
-            // Row 2: Queue '+' + Primary Tactile Execute / Stop CTA
+            // Row 2: Queue '+' + Primary Batch-Only Luminous CTA
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(13.dp),
                     color = palette.surfaceElevated,
                     border = BorderStroke(1.dp, palette.border),
                     modifier = Modifier
-                        .size(44.dp)
-                        .tactileScaleClick(pressedScale = 0.93f, onClick = onEnqueue),
+                        .size(45.dp)
+                        .tactileScaleClick(pressedScale = 0.92f, onClick = onEnqueue),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
-                            contentDescription = "キュー追加",
+                            contentDescription = "バッチに追加",
                             tint = palette.textPrimary,
                             modifier = Modifier.size(20.dp),
                         )
                     }
                 }
 
+                val ctaLabel = when {
+                    isSubmitting -> "Batch 送信中…"
+                    totalToSubmit > 1 -> "Batch 送信 ($totalToSubmit)"
+                    else -> "Batch 送信"
+                }
+                LuminousCtaButton(
+                    label = ctaLabel,
+                    loading = isSubmitting,
+                    onClick = onSubmitBatch,
+                    modifier = Modifier.weight(1f),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Send,
+                            contentDescription = null,
+                            tint = palette.onAccent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatchMonitorList(
+    stagedQueue: List<BatchQueueItem>,
+    cloudJobs: List<AsyncBatchJobRecord>,
+    isRefreshing: Boolean,
+    onRemoveStaged: (String) -> Unit,
+    onClearStaged: () -> Unit,
+    onRefreshJobs: () -> Unit,
+    onImportJob: (AsyncBatchJobRecord) -> Unit,
+    onCancelJob: (String) -> Unit,
+    onDeleteJob: (String) -> Unit,
+    onInspectJobError: (AsyncBatchJobRecord) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalStudioPalette.current
+
+    LazyColumn(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
+        if (stagedQueue.isNotEmpty()) {
+            item(key = "header_staged") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "送信待機 ${stagedQueue.size}件",
+                        color = palette.accent,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "消去",
+                        color = palette.textMuted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.clickable(onClick = onClearStaged),
+                    )
+                }
+            }
+            items(stagedQueue, key = { "staged_${it.id}" }) { item ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = ctaBg,
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.border),
                     modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .tactileScaleClick(pressedScale = 0.97f, haptic = false, onClick = onRunOrStop),
+                        .animateItem()
+                        .fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val contentColor = if (isRunning) palette.textPrimary else palette.onAccent
-                        if (isRunning) {
-                            Icon(Icons.Rounded.Stop, contentDescription = null, tint = contentColor, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("停止", color = contentColor, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        } else {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = contentColor, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            val label = when {
-                                pendingCount > 0 -> "実行 ($pendingCount)"
-                                matrixCount > 1 -> "一括実行 ($matrixCount)"
-                                else -> "実行"
-                            }
-                            Text(label, color = contentColor, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent),
+                        )
+                        Text(
+                            text = item.prompt.ifBlank { item.title },
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { onRemoveStaged(item.id) }, modifier = Modifier.size(26.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "削除", tint = palette.textMuted, modifier = Modifier.size(14.dp))
                         }
                     }
                 }
+            }
+        }
+
+        if (cloudJobs.isNotEmpty()) {
+            item(key = "header_cloud") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Batch ${cloudJobs.size}",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    IconButton(
+                        onClick = onRefreshJobs,
+                        enabled = !isRefreshing,
+                        modifier = Modifier.size(26.dp),
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                strokeWidth = 1.8.dp,
+                                color = palette.accent,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "同期",
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            items(cloudJobs, key = { it.name.ifBlank { it.displayName } }) { job ->
+                CloudBatchJobCard(
+                    job = job,
+                    onImport = { onImportJob(job) },
+                    onCancel = { onCancelJob(job.name) },
+                    onDelete = { onDeleteJob(job.name) },
+                    onInspectError = { onInspectJobError(job) },
+                    modifier = Modifier.animateItem(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudBatchJobCard(
+    job: AsyncBatchJobRecord,
+    onImport: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit,
+    onInspectError: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalStudioPalette.current
+    val active = StudioViewModel.isJobActive(job.state)
+    val succeeded = job.state == "JOB_STATE_SUCCEEDED"
+    val hasError = !job.errorMessage.isNullOrBlank()
+    val beaconColor = when {
+        succeeded -> palette.emerald
+        active -> palette.accent
+        else -> palette.rose
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = palette.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (active) palette.accent.copy(alpha = 0.48f) else palette.border,
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .tactileScaleClick(enabled = hasError, pressedScale = 0.985f, onClick = onInspectError),
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                PulsingBeaconDot(color = beaconColor, active = active, size = 8.dp)
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = job.displayName,
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val meta = buildString {
+                        append(job.state.removePrefix("JOB_STATE_"))
+                        job.requestCount?.let { append(" · ${it}件") }
+                        job.stageLabel?.let { append(" · $it") }
+                    }
+                    Text(
+                        text = meta,
+                        color = beaconColor,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (hasError) {
+                        Text(
+                            text = job.errorMessage.orEmpty(),
+                            color = palette.rose,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (succeeded) {
+                    MinimalChip(
+                        label = if (job.importedToGallery) "済" else "取込",
+                        selected = !job.importedToGallery,
+                        onClick = onImport,
+                        padding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
+                if (active) {
+                    IconButton(onClick = onCancel, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Stop, contentDescription = "停止", tint = palette.rose, modifier = Modifier.size(16.dp))
+                    }
+                }
+                IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "削除", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+
+            if (active) {
+                ActiveProgressSweep()
             }
         }
     }
@@ -1014,7 +1168,7 @@ private fun ReferenceThumbCard(
                 color = if (hasMask) palette.accent else palette.border,
                 shape = RoundedCornerShape(10.dp),
             )
-            .tactileScaleClick(pressedScale = 0.95f, onClick = onCycleRole),
+            .tactileScaleClick(pressedScale = 0.945f, onClick = onCycleRole),
     ) {
         AsyncFileImage(
             filePath = asset.filePath,
@@ -1075,359 +1229,6 @@ private fun ReferenceThumbCard(
 }
 
 @Composable
-private fun QueuePanel(
-    queue: List<BatchQueueItem>,
-    onRemove: (String) -> Unit,
-    onRetry: (String) -> Unit,
-    onClearCompleted: () -> Unit,
-    onClearAll: () -> Unit,
-    onOpenResult: (BatchQueueItem) -> Unit,
-    onInspectError: (BatchQueueItem) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalStudioPalette.current
-    val doneCount = queue.count { it.status == BatchItemStatus.COMPLETED }
-
-    Column(modifier = modifier) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "キュー $doneCount/${queue.size}",
-                color = palette.textSecondary,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (doneCount > 0) {
-                    Text(
-                        text = "完了を消去",
-                        color = palette.textSecondary,
-                        fontSize = 11.sp,
-                        modifier = Modifier.clickable(onClick = onClearCompleted),
-                    )
-                }
-                Text(
-                    text = "全消去",
-                    color = palette.textMuted,
-                    fontSize = 11.sp,
-                    modifier = Modifier.clickable(onClick = onClearAll),
-                )
-            }
-        }
-
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            contentPadding = PaddingValues(bottom = 14.dp),
-        ) {
-            items(queue, key = { it.id }) { item ->
-                QueueRow(
-                    item = item,
-                    onRemove = { onRemove(item.id) },
-                    onRetry = { onRetry(item.id) },
-                    onOpenResult = { onOpenResult(item) },
-                    onInspectError = { onInspectError(item) },
-                    modifier = Modifier.animateItem(),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun QueueRow(
-    item: BatchQueueItem,
-    onRemove: () -> Unit,
-    onRetry: () -> Unit,
-    onOpenResult: () -> Unit,
-    onInspectError: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalStudioPalette.current
-    val isActive = item.status == BatchItemStatus.RUNNING || item.status == BatchItemStatus.RETRYING
-    val hasError = !item.error.isNullOrBlank()
-    val statusColor = when (item.status) {
-        BatchItemStatus.QUEUED -> palette.textMuted
-        BatchItemStatus.RUNNING, BatchItemStatus.RETRYING -> palette.accent
-        BatchItemStatus.COMPLETED -> palette.emerald
-        BatchItemStatus.FAILED -> palette.rose
-        BatchItemStatus.CANCELLED -> palette.textMuted
-    }
-
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = palette.surface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isActive) palette.accent.copy(alpha = 0.45f) else palette.border,
-        ),
-        modifier = modifier
-            .fillMaxWidth()
-            .tactileScaleClick(
-                enabled = item.status == BatchItemStatus.COMPLETED || hasError,
-                pressedScale = 0.985f,
-                onClick = {
-                    if (item.status == BatchItemStatus.COMPLETED) onOpenResult()
-                    else if (hasError) onInspectError()
-                },
-            ),
-    ) {
-        Column {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                val previewPath = item.result?.outputs?.firstOrNull()?.filePath
-                if (previewPath != null) {
-                    AsyncFileImage(
-                        filePath = previewPath,
-                        contentDescription = item.title,
-                        maxDimPx = 140,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(7.dp)),
-                    )
-                } else if (isActive) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = palette.accent,
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(statusColor),
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.prompt.ifBlank { item.title },
-                        color = palette.textPrimary,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val note = item.statusNote
-                    val err = item.error
-                    if (!note.isNullOrBlank()) {
-                        Text(
-                            text = note,
-                            color = palette.accent,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    } else if (!err.isNullOrBlank()) {
-                        Text(
-                            text = err,
-                            color = palette.rose,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                if (item.status == BatchItemStatus.FAILED || item.status == BatchItemStatus.CANCELLED) {
-                    IconButton(onClick = onRetry, modifier = Modifier.size(28.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Replay,
-                            contentDescription = "再実行",
-                            tint = palette.accent,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-                IconButton(onClick = onRemove, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "削除",
-                        tint = palette.textMuted,
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
-            }
-
-            if (isActive) {
-                ActiveProgressSweep()
-            }
-        }
-    }
-}
-
-@Composable
-private fun AsyncBatchStage(
-    queueCount: Int,
-    hasPrompt: Boolean,
-    jobs: List<AsyncBatchJobRecord>,
-    busy: Boolean,
-    onSubmit: (String) -> Unit,
-    onRefresh: () -> Unit,
-    onImport: (String) -> Unit,
-    onCancel: (String) -> Unit,
-    onDelete: (String) -> Unit,
-) {
-    val palette = LocalStudioPalette.current
-    var jobName by remember { mutableStateOf("") }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = palette.surface,
-            border = BorderStroke(1.dp, palette.border),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                BasicTextField(
-                    value = jobName,
-                    onValueChange = { jobName = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = palette.textPrimary, fontSize = 13.sp),
-                    cursorBrush = SolidColor(palette.accent),
-                    modifier = Modifier.weight(1f),
-                    decorationBox = { inner ->
-                        if (jobName.isEmpty()) {
-                            Text(
-                                text = "Async Batch名 (${if (queueCount > 0) "${queueCount}件" else if (hasPrompt) "下書き" else "0件"})",
-                                color = palette.textMuted,
-                                fontSize = 13.sp,
-                            )
-                        }
-                        inner()
-                    },
-                )
-
-                Button(
-                    onClick = { onSubmit(jobName) },
-                    enabled = !busy && (queueCount > 0 || hasPrompt),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.accent,
-                        contentColor = palette.onAccent,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    modifier = Modifier.height(36.dp),
-                ) {
-                    Text("送信", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                IconButton(
-                    onClick = onRefresh,
-                    enabled = !busy,
-                    modifier = Modifier.size(36.dp),
-                ) {
-                    if (busy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = palette.accent,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "更新",
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        if (jobs.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Async Batch なし", color = palette.textMuted, fontSize = 13.sp)
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(jobs, key = { it.name }) { job ->
-                    val succeeded = job.state == "JOB_STATE_SUCCEEDED"
-                    val running = job.state == "JOB_STATE_PENDING" || job.state == "JOB_STATE_RUNNING"
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = palette.surface,
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.animateItem(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = job.displayName,
-                                    color = palette.textPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = job.state.removePrefix("JOB_STATE_") +
-                                        (job.requestCount?.let { " · ${it}件" } ?: ""),
-                                    color = when {
-                                        succeeded -> palette.emerald
-                                        running -> palette.accent
-                                        else -> palette.rose
-                                    },
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                            }
-                            if (succeeded) {
-                                MinimalChip(
-                                    label = if (job.importedToGallery) "済" else "取込",
-                                    selected = !job.importedToGallery,
-                                    onClick = { onImport(job.name) },
-                                )
-                            }
-                            if (running) {
-                                IconButton(onClick = { onCancel(job.name) }, modifier = Modifier.size(30.dp)) {
-                                    Icon(Icons.Rounded.Stop, contentDescription = "停止", tint = palette.rose, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                            IconButton(onClick = { onDelete(job.name) }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "削除", tint = palette.textMuted, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun GalleryStage(
     records: List<GalleryRecord>,
     isLandscape: Boolean,
@@ -1458,7 +1259,7 @@ private fun GalleryStage(
                     .animateItem()
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .tactileScaleClick(pressedScale = 0.96f) { onOpenInspector(record) },
+                    .tactileScaleClick(pressedScale = 0.955f) { onOpenInspector(record) },
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (firstOut != null) {
