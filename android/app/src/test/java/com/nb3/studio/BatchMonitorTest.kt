@@ -153,6 +153,19 @@ class BatchMonitorTest {
         assertTrue(refreshed.asyncJobs.last().needsCheck)
     }
 
+    @Test fun freshInstallCanRetrieveAnExistingBatchWithoutPostingAgain() = runBlocking {
+        state = StudioPersistedState()
+        replies.add(200 to """{"operations":[{"name":"$name","metadata":{"state":"BATCH_STATE_SUCCEEDED"}}]}""")
+        val job = monitor.refresh("key").asyncJobs.single()
+        assertEquals(name, job.name)
+        assertFalse(job.needsCheck)
+        replies.add(200 to success)
+        assertEquals(1, monitor.check("key", job.name, manual = true))
+        assertEquals(0, monitor.check("key", job.name, manual = true))
+        assertEquals(1, state.gallery.single().outputs.size)
+        assertEquals(listOf("GET", "GET"), requests.map { it.method })
+    }
+
     @Test fun stalePageCannotUndoImportOrDropPendingJobs() {
         val imported = pending.copy(name = "batches/b", state = "JOB_STATE_SUCCEEDED", importedToGallery = true)
         val result = mergeBatchList(listOf(imported, pending), listOf(imported.copy(importedToGallery = false)))

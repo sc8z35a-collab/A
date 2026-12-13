@@ -109,11 +109,9 @@ import com.nb3.studio.model.ReferenceAsset
 import com.nb3.studio.model.STUDIO_MODELS
 import com.nb3.studio.model.StudioPersistedState
 import com.nb3.studio.model.TaskMode
-import com.nb3.studio.ui.components.ActiveProgressSweep
 import com.nb3.studio.ui.components.AsyncFileImage
 import com.nb3.studio.ui.components.LuminousCtaButton
 import com.nb3.studio.ui.components.MinimalChip
-import com.nb3.studio.ui.components.PulsingBeaconDot
 import com.nb3.studio.ui.components.SlidingPillTabBar
 import com.nb3.studio.ui.components.tactileScaleClick
 import com.nb3.studio.ui.theme.LocalStudioPalette
@@ -1007,11 +1005,10 @@ private fun CloudBatchJobCard(
     val active = job.isActive && !job.manualRetry
     val succeeded = job.succeeded
     val hasError = !job.errorMessage.isNullOrBlank()
-    val beaconColor = when {
+    val statusColor = when {
         hasError -> palette.rose
         job.importedToGallery -> palette.emerald
-        succeeded -> palette.accent
-        active -> palette.accent
+        succeeded || active -> palette.accent
         else -> palette.rose
     }
 
@@ -1026,86 +1023,78 @@ private fun CloudBatchJobCard(
             .fillMaxWidth()
             .tactileScaleClick(enabled = hasError, pressedScale = 0.985f, onClick = onInspectError),
     ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                PulsingBeaconDot(color = beaconColor, active = active, size = 8.dp)
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = job.displayName,
-                        color = palette.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val meta = buildString {
-                        append(when {
-                            job.importedToGallery && job.stageLabel == "1/2" -> "次段へ送信済み"
-                            job.importedToGallery && hasError -> "要確認"
-                            job.importedToGallery -> "出力済み"
-                            job.manualRetry && hasError -> "取得失敗"
-                            succeeded -> "未取得"
-                            else -> when (batchState(job.state)) {
-                                "JOB_STATE_PENDING", "JOB_STATE_UNSPECIFIED" -> "待機中"
-                                "JOB_STATE_RUNNING" -> "処理中"
-                                "JOB_STATE_FAILED" -> "失敗"
-                                "JOB_STATE_CANCELLED" -> "キャンセル済み"
-                                "JOB_STATE_EXPIRED" -> "期限切れ"
-                                else -> "状態不明"
-                            }
-                        })
-                        job.requestCount?.let { total ->
-                            val actual = job.importedCount
-                            append(if (actual != null && actual < total) " · $actual/${total}件" else " · ${total}件")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = job.displayName,
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val meta = buildString {
+                    append(when {
+                        job.importedToGallery && job.stageLabel == "1/2" -> "次段へ送信済み"
+                        job.importedToGallery && hasError -> "要確認"
+                        job.importedToGallery -> "出力済み"
+                        job.manualRetry && hasError -> "取得失敗"
+                        succeeded -> "未取得"
+                        else -> when (batchState(job.state)) {
+                            "JOB_STATE_PENDING", "JOB_STATE_UNSPECIFIED" -> "待機中"
+                            "JOB_STATE_RUNNING" -> "処理中"
+                            "JOB_STATE_FAILED" -> "失敗"
+                            "JOB_STATE_CANCELLED" -> "キャンセル済み"
+                            "JOB_STATE_EXPIRED" -> "期限切れ"
+                            else -> "状態不明"
                         }
-                        if (!job.importedToGallery) job.stageLabel?.let { append(" · $it") }
+                    })
+                    job.requestCount?.let { total ->
+                        val actual = job.importedCount
+                        append(if (actual != null && actual < total) " · $actual/${total}件" else " · ${total}件")
                     }
+                    if (!job.importedToGallery) job.stageLabel?.let { append(" · $it") }
+                }
+                Text(
+                    text = meta,
+                    color = statusColor,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (hasError) {
                     Text(
-                        text = meta,
-                        color = beaconColor,
+                        text = job.errorMessage.orEmpty(),
+                        color = palette.rose,
                         fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (hasError) {
-                        Text(
-                            text = job.errorMessage.orEmpty(),
-                            color = palette.rose,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                if (!job.importedToGallery && (succeeded || job.manualRetry)) {
-                    MinimalChip(
-                        label = if (hasError) "再取得" else "取得",
-                        selected = true,
-                        onClick = onImport,
-                        padding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                }
-                if (active) {
-                    IconButton(onClick = onCancel, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.Stop, contentDescription = "停止", tint = palette.rose, modifier = Modifier.size(16.dp))
-                    }
-                }
-                if (!active) IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "削除", tint = palette.textMuted, modifier = Modifier.size(16.dp))
                 }
             }
 
+            if (!job.importedToGallery && (succeeded || job.manualRetry)) {
+                MinimalChip(
+                    label = if (hasError) "再取得" else "取得",
+                    selected = true,
+                    onClick = onImport,
+                    padding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
             if (active) {
-                ActiveProgressSweep()
+                IconButton(onClick = onCancel, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.Stop, contentDescription = "停止", tint = palette.rose, modifier = Modifier.size(16.dp))
+                }
+            }
+            if (!active) IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = "削除", tint = palette.textMuted, modifier = Modifier.size(16.dp))
             }
         }
     }

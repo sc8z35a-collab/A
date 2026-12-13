@@ -296,56 +296,6 @@ fun LuminousCtaButton(
     }
 }
 
-/**
- * Breathing Display P3 beacon dot for active cloud Batch jobs (pure GPU graphicsLayer, zero idle draw when inactive).
- */
-@Composable
-fun PulsingBeaconDot(
-    color: Color,
-    active: Boolean,
-    size: Dp = 10.dp,
-) {
-    if (!active) {
-        Box(
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(color),
-        )
-        return
-    }
-    val transition = rememberInfiniteTransition(label = "beacon")
-    val pulse by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "beaconPulse",
-    )
-    Box(modifier = Modifier.size(size * 2f), contentAlignment = Alignment.Center) {
-        Box(
-            modifier = Modifier
-                .size(size)
-                .graphicsLayer {
-                    val s = 1f + pulse * 1.15f
-                    scaleX = s
-                    scaleY = s
-                    alpha = (1f - pulse) * 0.55f
-                }
-                .clip(CircleShape)
-                .background(color),
-        )
-        Box(
-            modifier = Modifier
-                .size(size * 0.85f)
-                .clip(CircleShape)
-                .background(color),
-        )
-    }
-}
-
 @Composable
 fun AsyncFileImage(
     filePath: String,
@@ -423,47 +373,6 @@ fun ApertureMark(
             .clip(CircleShape)
             .graphicsLayer { rotationZ = rotation },
     )
-}
-
-/**
- * Subtle GPU-composited golden shimmer sweep for actively running cloud Batch items.
- */
-@Composable
-fun ActiveProgressSweep(modifier: Modifier = Modifier) {
-    val palette = LocalStudioPalette.current
-    val transition = rememberInfiniteTransition(label = "progressSweep")
-    val phase by transition.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "sweepPhase",
-    )
-
-    Canvas(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(2.dp),
-    ) {
-        val w = size.width
-        val beamW = w * 0.44f
-        val startX = (phase * w) - (beamW / 2f)
-        drawRect(
-            color = palette.accent.copy(alpha = 0.14f),
-            size = size,
-        )
-        drawRect(
-            brush = Brush.horizontalGradient(
-                colors = listOf(Color.Transparent, palette.accent, Color.Transparent),
-                startX = startX,
-                endX = startX + beamW,
-            ),
-            topLeft = Offset(startX.coerceAtLeast(0f), 0f),
-            size = Size(beamW.coerceAtMost(w), size.height),
-        )
-    }
 }
 
 @Composable

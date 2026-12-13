@@ -18,8 +18,8 @@ android {
         applicationId = "com.nb3.studio"
         minSdk = 31
         targetSdk = 37
-        versionCode = 4
-        versionName = "3.0.1"
+        versionCode = 5
+        versionName = "3.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -56,11 +56,22 @@ android {
                 signingConfigs.getByName("debug")
             }
         }
+        // A CI build may have a different signing key. Keep the installed app and its files intact.
+        create("recovery") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".recovery"
+            versionNameSuffix = "-recovery"
+            matchingFallbacks += "release"
+        }
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
+    }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
     }
 
     buildFeatures {
@@ -109,5 +120,6 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
     testImplementation(libs.kotlinx.coroutines.test)
 }

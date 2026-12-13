@@ -49,14 +49,22 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleDebug assembleRelease
+          ./gradlew testDebugUnitTest assembleDebug assembleRelease assembleRecovery
 
       - name: Stage APK outputs
         run: |
           mkdir -p dist-apk
           cp android/app/build/outputs/apk/release/app-release.apk dist-apk/NB3-Studio-Android17-release.apk
           cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/NB3-Studio-Android17-debug.apk
+          cp android/app/build/outputs/apk/recovery/app-recovery.apk NB3-recovery.apk
           ls -lh dist-apk
+
+      - name: Upload side-by-side recovery APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: nb3-recovery
+          path: NB3-recovery.apk
+          retention-days: 90
 
       - name: Upload APK build artifacts
         uses: actions/upload-artifact@v4
