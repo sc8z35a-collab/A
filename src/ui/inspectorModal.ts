@@ -2,7 +2,6 @@ import type { GalleryRecord, GeneratedMediaOutput } from '../types';
 import {
   applyAlphaThresholdCleanup,
   downloadDataUrl,
-  formatDuration,
   mimeToExtension,
   parseSvgLayerGroups,
   sanitizeFilename,
@@ -52,7 +51,6 @@ export class OpticalInspectorModal {
   private groundingBlock: HTMLElement;
   private groundingContentEl: HTMLElement;
   private telemetryEl: HTMLElement;
-  private rawJsonEl: HTMLElement;
 
   private currentRecord: GalleryRecord | null = null;
   private activeOutputIdx = 0;
@@ -96,7 +94,6 @@ export class OpticalInspectorModal {
     this.groundingBlock = qs<HTMLElement>('#inspector-grounding-block');
     this.groundingContentEl = qs<HTMLElement>('#inspector-grounding-content');
     this.telemetryEl = qs<HTMLElement>('#inspector-telemetry');
-    this.rawJsonEl = qs<HTMLElement>('#inspector-raw-json');
 
     this.bindEvents();
   }
@@ -282,16 +279,8 @@ export class OpticalInspectorModal {
     this.titleEl.textContent = record.title;
     this.promptEl.textContent = record.prompt;
 
-    const badges: string[] = [
-      record.model,
-      record.imageSize,
-      record.aspectRatio === 'auto' ? 'AUTO RATIO' : record.aspectRatio,
-      record.taskMode.toUpperCase(),
-    ];
-    if (record.isDemo) badges.unshift('DEMO SHOWCASE');
-    this.badgesEl.innerHTML = badges
-      .map((b) => `<span class="mono-tag">${escapeHtml(b)}</span>`)
-      .join('');
+    this.promptEl.parentElement!.hidden = !record.prompt;
+    this.badgesEl.textContent = record.imageSize;
 
     // Before/After comparison availability
     this.compareSlider.value = '50';
@@ -305,7 +294,7 @@ export class OpticalInspectorModal {
     }
 
     // Multi-turn follow-up block
-    this.followUpBlock.hidden = !record.interactionId && !record.isDemo;
+    this.followUpBlock.hidden = !record.interactionId;
 
     // Layer strip when multiple outputs exist (Layer Decomposition / Layered SVG + PNG)
     if (record.outputs.length > 1) {
@@ -344,29 +333,6 @@ export class OpticalInspectorModal {
       this.groundingBlock.hidden = true;
     }
 
-    // Telemetry
-    const active = this.getActiveOutput();
-    const dimText =
-      active && active.width > 0 ? `${active.width.toLocaleString()} × ${active.height.toLocaleString()} px` : 'Vector / Auto';
-    const rows: Array<[string, string]> = [
-      ['Resolution', dimText],
-      ['Format', active?.mimeType ?? '—'],
-      ['Engine', record.sourceEngine],
-      ['Duration', record.durationMs > 0 ? formatDuration(record.durationMs) : '—'],
-      ['Interaction ID', record.interactionId ?? '—'],
-    ];
-    if (record.usage?.totalTokens) {
-      rows.push([
-        'Tokens',
-        `In ${record.usage.inputTokens ?? 0} / Out ${record.usage.outputTokens ?? 0} / Total ${record.usage.totalTokens}`,
-      ]);
-    }
-    this.telemetryEl.innerHTML = rows
-      .map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`)
-      .join('');
-
-    this.rawJsonEl.textContent = JSON.stringify(record.rawRequest, null, 2);
-
     this.renderActiveOutput();
     this.dialog.showModal();
   }
@@ -385,7 +351,7 @@ export class OpticalInspectorModal {
       btn.className = `layer-thumb-btn${idx === this.activeOutputIdx ? ' is-active' : ''}`;
       btn.innerHTML = `
         <img src="${out.dataUrl}" alt="${escapeHtml(out.layerLabel ?? `Output ${idx + 1}`)}" />
-        <span>${escapeHtml(out.layerLabel ?? `Layer ${idx} (${out.mimeType})`)}</span>
+        <span>${escapeHtml(out.layerLabel ?? `${idx + 1}`)}</span>
       `;
       btn.addEventListener('click', () => {
         this.activeOutputIdx = idx;
@@ -400,6 +366,8 @@ export class OpticalInspectorModal {
     const out = this.getActiveOutput();
     if (!out) return;
 
+    const dims = out.width && out.height ? `${out.width} × ${out.height} px` : '';
+    this.telemetryEl.textContent = [dims, out.mimeType].filter(Boolean).join(' · ');
     this.panSurface.innerHTML = '';
     this.alphaCleanBtn.hidden = out.isSvg || !out.mimeType.includes('png');
 

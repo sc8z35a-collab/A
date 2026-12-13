@@ -1,44 +1,38 @@
-# NANO BANANA 3 — 8K Batch Imaging Studio
+# NB3 Studio
 
-Google AI Studio（Gemini Studio）のAPIキーを使って、Google最新画像生成モデル **Nano Banana 3 (`gemini-nano-banana-3`)** の**全機能**をブラウザ上で高精細・並列バッチ処理できるプロフェッショナル・スタジオWebアプリです。
+Gemini Batch API で画像を生成する Android アプリと Web アプリです。どちらも通常の送信は `v1beta/models/{model}:batchGenerateContent` を使います。Web 版で設定の「即時実行」を選んだ場合だけ、個別の Interactions API を使います。
 
-## 主な機能
+## 結果を確認する
 
-- **8K Ultra-HD 解像度選択対応 (`1K` / `2K` / `4K` / `8K`)**
-  - `16:9 @ 8K`（`10880 × 6120` / 66.6MP）をはじめ、全14種類のアスペクト比（`1:1`・`16:9`・`9:16`・`3:2`・`2:3`・`4:3`・`3:4`・`4:5`・`5:4`・`21:9`・`4:1`・`1:4`・`8:1`・`1:8` + `Auto`）と光学ファインダープレビューをリアルタイム表示。
-- **最大14枚の参考画像添付（ドラッグ＆ドロップ / クリップボード貼付）**
-  - キャラクター一貫性・オブジェクト忠実度・スタイル参照・ベース画像・マスクロール管理。
-  - 「画像ごとにキュー展開」でドロップした複数画像を一括アップスケール／透過／スタイル変換可能。
-- **Nano Banana 3 全7機能モード (`v1beta` Interactions API 完全対応)**
-  1. **通常生成・参照編集**（T2I / 最大14枚I2I / `previous_interaction_id` マルチターン編集）
-  2. **ネイティブ透過PNG**（`background="transparent"` + `image/png` + 自動アルファノイズ除去 `alpha < 16`）
-  3. **ダイレクトアップスケール**（`task="upscale"` で最大8Kへ直接高解像度化）
-  4. **レイヤーSVG生成**（`task="svg_layering"` で編集可能 `<g>` / `<text>` SVG とPNGプレビューを同時出力＋インスペクタ内でレイヤー表示切替）
-  5. **ハードマスク精密編集**（内蔵Canvasマスクペインタで白`>127`/黒`0`の同解像度ロスレスPNGマスクを作成し、`image_metadata` アノテーション付き送信）
-  6. **マルチレイヤー分解**（3〜6層のフルキャンバス登録済みPNG一括分解）
-  7. **高密度視覚認識マップ**（インスタンスセグメンテーション・単眼メトリック深度マップ・3Dサーフェス法線マップ）
-- **デュアル・バッチエンジン**
-  - **ライブ並列バッチキュー**：最大8並列、一時停止/再開/停止、429/503自動リトライ、`{選択肢A, 選択肢B}` プロンプトマトリクス一括展開、CSV/TSV/JSON/JSONLインポート。
-  - **公式 Gemini Async Batch API (`:batchGenerateContent`)**：18MB以下はインライン、超過時はブラウザからGemini Files APIへ自動リジューマブルJSONLアップロードし、ジョブ一覧・ポーリング・キャンセル・削除・結果画像ギャラリー取込まで完結。
-- **その他全パラメータ対応**
-  - Google Web検索 / 画像検索グラウンディング（引用・検索サジェスト表示）、思考レベル (`minimal` / `medium` / `high`)、思考サマリー、サービスティア (`standard` / `flex` / `priority`)、Seed＆バッチ連番Seed、System Instruction、人物生成制御、9カテゴリ安全性フィルタ、カスタムラベル。
-- **8K 光学ルーペ・インスペクタ & ZIP一括出力**
-  - 50%〜400%ズーム＆パン、前後比較スライダー、透過チェッカー切替、IndexedDB永続化、JSZip一括ダウンロード、TypeScript / Python / cURL / JSONLコード生成。
+1. 送信時と同じ Google Cloud プロジェクトの API キーを設定します。
+2. Android は「バッチ」、Web は「履歴」で更新アイコンを押します。端末に残っていないジョブも一覧から確認できます。
+3. 「未取得」なら「取得」、「取得失敗」なら原因を確認して「再取得」を押します。「取得」と「再取得」は既存ジョブの結果を読み取ります。通常の送信を繰り返すと別ジョブが作られ、再度課金される可能性があります。
 
-## クイックスタート
+「待機中」「処理中」は Google 側で未完了です。[公式ガイド](https://ai.google.dev/gemini-api/docs/batch-api) の処理時間の目標は24時間です。期限切れや失敗の場合は自動で再送しません。一部のリクエストだけ失敗した場合は、取得できた画像を「出力」に残します。
 
-```bash
-pnpm install
+- **Android** は WorkManager が通信可能なときに状態を再確認します。電池の制限や強制停止で確認が遅れることがあります。自動保存が有効なら画像は `Pictures/NB3`、SVG は `Download/NB3` にも保存します。小さい画像を8Kに拡大する場合は、2Kと8Kの2回のバッチを使います。
+- **Web** はページを開いている間に定期確認し、閉じても次回起動時に確認を再開します。結果は同じブラウザの IndexedDB に保存します。必要な画像は「保存」または「ZIP」で端末にダウンロードできます。
+
+## 開発と検証
+
+Web 版は Node.js と pnpm を使います。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm test
+pnpm build
 pnpm dev
 ```
 
-ビルドおよびユニットテスト:
+Android 版は JDK 21、Android SDK Platform 37.1、Build Tools 37.0.0 を使います。
 
-```bash
-pnpm test
-pnpm build
+```sh
+cd android
+./gradlew testDebugUnitTest assembleDebug assembleRelease
 ```
 
-## セキュリティ
+テストは模擬 HTTP 応答を使うため API キーや課金は不要です。実際の生成を確認するときは1件を1Kで送り、完了後に「出力」から保存した画像を開いて確認します。
 
-APIキーはブラウザ内（デフォルトは `sessionStorage`、任意で `localStorage`）のみで保持され、Google Gemini API (`generativelanguage.googleapis.com`) へ直接通信します。第三者サーバーへ送信されることはありません。
+## API キー
+
+Android は Android Keystore で暗号化します。Web は「端末に保存」がオンなら localStorage、オフなら sessionStorage を使います。共有端末では保存をオフにしてください。

@@ -97,6 +97,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nb3.studio.engine.RequestBuilder
+import com.nb3.studio.engine.batchState
+import com.nb3.studio.engine.isActive
+import com.nb3.studio.engine.succeeded
 import com.nb3.studio.model.AspectRatioOption
 import com.nb3.studio.model.AsyncBatchJobRecord
 import com.nb3.studio.model.BatchQueueItem
@@ -107,7 +110,6 @@ import com.nb3.studio.model.STUDIO_MODELS
 import com.nb3.studio.model.StudioPersistedState
 import com.nb3.studio.model.TaskMode
 import com.nb3.studio.ui.components.ActiveProgressSweep
-import com.nb3.studio.ui.components.ApertureMark
 import com.nb3.studio.ui.components.AsyncFileImage
 import com.nb3.studio.ui.components.LuminousCtaButton
 import com.nb3.studio.ui.components.MinimalChip
@@ -126,7 +128,7 @@ fun StudioApp(
     val palette = LocalStudioPalette.current
     val context = LocalContext.current
     val state by viewModel.persistedState.collectAsStateWithLifecycle()
-    val isMonitorActive by viewModel.isMonitorActive.collectAsStateWithLifecycle()
+    val saveFailed by viewModel.saveFailed.collectAsStateWithLifecycle()
     val isSubmitting by viewModel.isSubmittingBatch.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshingJobs.collectAsStateWithLifecycle()
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
@@ -143,10 +145,6 @@ fun StudioApp(
     val inspectingRecord = remember(inspectingId, state.gallery) {
         inspectingId?.let { id -> state.gallery.firstOrNull { it.id == id } }
     }
-    val hasActiveCloudJobs = remember(state.asyncJobs) {
-        state.asyncJobs.any { StudioViewModel.isJobActive(it.state) }
-    }
-
     // Android 17 Predictive Back handling across overlays
     BackHandler(
         enabled = inspectingJobError != null || inspectingRecord != null || maskAsset != null || showSettings || showApiDialog || isFullscreen,
@@ -181,7 +179,8 @@ fun StudioApp(
                 activeTab = activeTab,
                 galleryCount = state.gallery.size,
                 apiConfigured = apiConfigured,
-                isBusy = isSubmitting || isMonitorActive || hasActiveCloudJobs,
+                isRefreshing = isRefreshing,
+                onRefreshJobs = viewModel::refreshAsyncBatches,
                 isFullscreen = isFullscreen,
                 darkTheme = state.darkTheme,
                 compact = isLandscapeCompact,
@@ -191,6 +190,10 @@ fun StudioApp(
                 onOpenSettings = { viewModel.setShowSettings(true) },
                 onToggleTheme = viewModel::toggleTheme,
             )
+
+            if (saveFailed) {
+                Text("履歴を保存できません。空き容量を確認してください", color = palette.rose, fontSize = 12.sp)
+            }
 
             // 120Hz directional parallax + fade transition between Batch and 出力
             AnimatedContent(
@@ -215,7 +218,6 @@ fun StudioApp(
                     StudioTab.BATCH -> BatchWorkspaceStage(
                         state = state,
                         isSubmitting = isSubmitting,
-                        isRefreshing = isRefreshing,
                         isLandscape = isLandscapeCompact,
                         onPromptChange = viewModel::updatePromptDraft,
                         onPickReferences = onPickReferences,
@@ -224,7 +226,10 @@ fun StudioApp(
                         onEditMask = { asset -> viewModel.openMaskEditor(asset) },
                         onSelectSize = { size -> viewModel.updateConfig { it.copy(imageSize = size) } },
                         onSelectRatio = { ratio -> viewModel.updateConfig { it.copy(aspectRatio = ratio) } },
-                        onSelectMode = { mode -> viewModel.updateConfig { it.copy(taskMode = mode) } },
+                        onSelectMode = { mode -> viewModel.updateConfig {
+                            val small = it.imageSize in setOf(ImageSizeOption.S512, ImageSizeOption.S1K)
+                            it.copy(taskMode = mode, imageSize = if (mode == TaskMode.UPSCALE && small) ImageSizeOption.S2K else it.imageSize)
+                        } },
                         onEnqueue = { viewModel.enqueueDraftToBatch(clearDraft = true) },
                         onSubmitBatch = {
                             onEnsureNotificationPermission()
@@ -232,7 +237,6 @@ fun StudioApp(
                         },
                         onRemoveStagedItem = viewModel::removeQueueItem,
                         onClearStagedQueue = viewModel::clearStagingQueue,
-                        onRefreshJobs = viewModel::refreshAsyncBatches,
                         onImportJob = viewModel::importAsyncBatchResults,
                         onCancelJob = viewModel::cancelAsyncBatch,
                         onDeleteJob = viewModel::deleteAsyncBatch,
@@ -283,7 +287,6 @@ fun StudioApp(
     if (showSettings) {
         SettingsBottomSheet(
             config = state.config,
-            references = state.references,
             hasMask = state.activeMask != null,
             onDismiss = { viewModel.setShowSettings(false) },
             onUpdateConfig = viewModel::updateConfig,
@@ -431,7 +434,8 @@ private fun StudioTopBar(
     activeTab: StudioTab,
     galleryCount: Int,
     apiConfigured: Boolean,
-    isBusy: Boolean,
+    isRefreshing: Boolean,
+    onRefreshJobs: () -> Unit,
     isFullscreen: Boolean,
     darkTheme: Boolean,
     compact: Boolean,
@@ -445,7 +449,7 @@ private fun StudioTopBar(
     val height = if (compact) 44.dp else 54.dp
     val labels = remember(galleryCount) {
         listOf(
-            "Batch",
+            "バッチ",
             if (galleryCount > 0) "出力 $galleryCount" else "出力",
         )
     }
@@ -462,8 +466,6 @@ private fun StudioTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ApertureMark(size = if (compact) 22.dp else 26.dp, spinning = isBusy)
-
             SlidingPillTabBar(
                 labels = labels,
                 selectedIndex = activeTab.ordinal,
@@ -476,6 +478,15 @@ private fun StudioTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            if (activeTab == StudioTab.BATCH) {
+                IconButton(onClick = onRefreshJobs, enabled = !isRefreshing, modifier = Modifier.size(34.dp)) {
+                    if (isRefreshing) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "同期", tint = palette.textSecondary, modifier = Modifier.size(19.dp))
+                    }
+                }
+            }
             MinimalChip(
                 label = "API",
                 leadingDotColor = if (apiConfigured) palette.emerald else palette.rose,
@@ -518,7 +529,6 @@ private fun StudioTopBar(
 private fun BatchWorkspaceStage(
     state: StudioPersistedState,
     isSubmitting: Boolean,
-    isRefreshing: Boolean,
     isLandscape: Boolean,
     onPromptChange: (String) -> Unit,
     onPickReferences: () -> Unit,
@@ -532,7 +542,6 @@ private fun BatchWorkspaceStage(
     onSubmitBatch: () -> Unit,
     onRemoveStagedItem: (String) -> Unit,
     onClearStagedQueue: () -> Unit,
-    onRefreshJobs: () -> Unit,
     onImportJob: (AsyncBatchJobRecord) -> Unit,
     onCancelJob: (String) -> Unit,
     onDeleteJob: (String) -> Unit,
@@ -577,10 +586,8 @@ private fun BatchWorkspaceStage(
                 BatchMonitorList(
                     stagedQueue = state.queue,
                     cloudJobs = state.asyncJobs,
-                    isRefreshing = isRefreshing,
                     onRemoveStaged = onRemoveStagedItem,
                     onClearStaged = onClearStagedQueue,
-                    onRefreshJobs = onRefreshJobs,
                     onImportJob = onImportJob,
                     onCancelJob = onCancelJob,
                     onDeleteJob = onDeleteJob,
@@ -622,10 +629,8 @@ private fun BatchWorkspaceStage(
                 BatchMonitorList(
                     stagedQueue = state.queue,
                     cloudJobs = state.asyncJobs,
-                    isRefreshing = isRefreshing,
                     onRemoveStaged = onRemoveStagedItem,
                     onClearStaged = onClearStagedQueue,
-                    onRefreshJobs = onRefreshJobs,
                     onImportJob = onImportJob,
                     onCancelJob = onCancelJob,
                     onDeleteJob = onDeleteJob,
@@ -634,20 +639,6 @@ private fun BatchWorkspaceStage(
                         .weight(1f)
                         .fillMaxWidth(),
                 )
-            } else {
-                // Subtle single refresh chip only when clean so users can pull existing cloud jobs
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MinimalChip(
-                        label = if (isRefreshing) "同期中…" else "Batch同期",
-                        onClick = onRefreshJobs,
-                        padding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
             }
         }
     }
@@ -719,9 +710,9 @@ private fun BatchComposerCard(
                         if (state.promptDraft.isEmpty()) {
                             Text(
                                 text = when (config.taskMode) {
-                                    TaskMode.UPSCALE -> "画像を Batch 自動アップスケール"
-                                    TaskMode.HARD_MASK -> "マスク内（白）の変更内容を入力"
-                                    else -> "プロンプト（改行・{A, B} で複数一括）"
+                                    TaskMode.UPSCALE -> "拡大する画像を選択"
+                                    TaskMode.HARD_MASK -> "マスク内の変更内容"
+                                    else -> "プロンプト（1行1件）"
                                 },
                                 color = palette.textMuted,
                                 fontSize = 14.sp,
@@ -800,8 +791,10 @@ private fun BatchComposerCard(
                     )
                     DropdownMenu(expanded = showSizeMenu, onDismissRequest = { showSizeMenu = false }) {
                         val sizes = buildList {
-                            if (modelMeta.supports512) add(ImageSizeOption.S512)
-                            add(ImageSizeOption.S1K)
+                            if (config.taskMode != TaskMode.UPSCALE) {
+                                if (modelMeta.supports512) add(ImageSizeOption.S512)
+                                add(ImageSizeOption.S1K)
+                            }
                             add(ImageSizeOption.S2K)
                             add(ImageSizeOption.S4K)
                             if (modelMeta.supports8K) add(ImageSizeOption.S8K)
@@ -857,17 +850,6 @@ private fun BatchComposerCard(
                     }
                 }
 
-                Spacer(Modifier.weight(1f))
-
-                if (draftCount > 1) {
-                    Text(
-                        text = "×$draftCount",
-                        color = palette.accent,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
             }
 
             // Row 2: Queue '+' + Primary Batch-Only Luminous CTA
@@ -895,9 +877,9 @@ private fun BatchComposerCard(
                 }
 
                 val ctaLabel = when {
-                    isSubmitting -> "Batch 送信中…"
-                    totalToSubmit > 1 -> "Batch 送信 ($totalToSubmit)"
-                    else -> "Batch 送信"
+                    isSubmitting -> "送信中…"
+                    totalToSubmit > 1 -> "${totalToSubmit}件送信"
+                    else -> "送信"
                 }
                 LuminousCtaButton(
                     label = ctaLabel,
@@ -922,10 +904,8 @@ private fun BatchComposerCard(
 private fun BatchMonitorList(
     stagedQueue: List<BatchQueueItem>,
     cloudJobs: List<AsyncBatchJobRecord>,
-    isRefreshing: Boolean,
     onRemoveStaged: (String) -> Unit,
     onClearStaged: () -> Unit,
-    onRefreshJobs: () -> Unit,
     onImportJob: (AsyncBatchJobRecord) -> Unit,
     onCancelJob: (String) -> Unit,
     onDeleteJob: (String) -> Unit,
@@ -949,7 +929,7 @@ private fun BatchMonitorList(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "送信待機 ${stagedQueue.size}件",
+                        text = "未送信 ${stagedQueue.size}件",
                         color = palette.accent,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
@@ -1000,43 +980,6 @@ private fun BatchMonitorList(
         }
 
         if (cloudJobs.isNotEmpty()) {
-            item(key = "header_cloud") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "Batch ${cloudJobs.size}",
-                        color = palette.textSecondary,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                    IconButton(
-                        onClick = onRefreshJobs,
-                        enabled = !isRefreshing,
-                        modifier = Modifier.size(26.dp),
-                    ) {
-                        if (isRefreshing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(13.dp),
-                                strokeWidth = 1.8.dp,
-                                color = palette.accent,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "同期",
-                                tint = palette.textSecondary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
             items(cloudJobs, key = { it.name.ifBlank { it.displayName } }) { job ->
                 CloudBatchJobCard(
                     job = job,
@@ -1061,11 +1004,13 @@ private fun CloudBatchJobCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalStudioPalette.current
-    val active = StudioViewModel.isJobActive(job.state)
-    val succeeded = job.state == "JOB_STATE_SUCCEEDED"
+    val active = job.isActive && !job.manualRetry
+    val succeeded = job.succeeded
     val hasError = !job.errorMessage.isNullOrBlank()
     val beaconColor = when {
-        succeeded -> palette.emerald
+        hasError -> palette.rose
+        job.importedToGallery -> palette.emerald
+        succeeded -> palette.accent
         active -> palette.accent
         else -> palette.rose
     }
@@ -1101,9 +1046,26 @@ private fun CloudBatchJobCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     val meta = buildString {
-                        append(job.state.removePrefix("JOB_STATE_"))
-                        job.requestCount?.let { append(" · ${it}件") }
-                        job.stageLabel?.let { append(" · $it") }
+                        append(when {
+                            job.importedToGallery && job.stageLabel == "1/2" -> "次段へ送信済み"
+                            job.importedToGallery && hasError -> "要確認"
+                            job.importedToGallery -> "出力済み"
+                            job.manualRetry && hasError -> "取得失敗"
+                            succeeded -> "未取得"
+                            else -> when (batchState(job.state)) {
+                                "JOB_STATE_PENDING", "JOB_STATE_UNSPECIFIED" -> "待機中"
+                                "JOB_STATE_RUNNING" -> "処理中"
+                                "JOB_STATE_FAILED" -> "失敗"
+                                "JOB_STATE_CANCELLED" -> "キャンセル済み"
+                                "JOB_STATE_EXPIRED" -> "期限切れ"
+                                else -> "状態不明"
+                            }
+                        })
+                        job.requestCount?.let { total ->
+                            val actual = job.importedCount
+                            append(if (actual != null && actual < total) " · $actual/${total}件" else " · ${total}件")
+                        }
+                        if (!job.importedToGallery) job.stageLabel?.let { append(" · $it") }
                     }
                     Text(
                         text = meta,
@@ -1124,10 +1086,10 @@ private fun CloudBatchJobCard(
                     }
                 }
 
-                if (succeeded) {
+                if (!job.importedToGallery && (succeeded || job.manualRetry)) {
                     MinimalChip(
-                        label = if (job.importedToGallery) "済" else "取込",
-                        selected = !job.importedToGallery,
+                        label = if (hasError) "再取得" else "取得",
+                        selected = true,
                         onClick = onImport,
                         padding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
                     )
@@ -1137,7 +1099,7 @@ private fun CloudBatchJobCard(
                         Icon(Icons.Rounded.Stop, contentDescription = "停止", tint = palette.rose, modifier = Modifier.size(16.dp))
                     }
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                if (!active) IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "削除", tint = palette.textMuted, modifier = Modifier.size(16.dp))
                 }
             }

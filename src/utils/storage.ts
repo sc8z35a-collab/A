@@ -25,7 +25,6 @@ const KEY_THEME = 'nb3_studio_theme';
 const KEY_ASYNC_JOBS = 'nb3_studio_async_jobs_v1';
 const KEY_DRAFT = 'nb3_studio_draft_v1';
 const KEY_QUEUE_FALLBACK = 'nb3_studio_queue_fallback_v1';
-const KEY_GALLERY_INIT = 'nb3_studio_gallery_init_v1';
 
 export type ThemePreference = 'system' | 'dark' | 'light';
 export type StoredActiveTab = 'live-queue' | 'async-batch' | 'gallery';
@@ -225,36 +224,29 @@ export function saveWorkspaceDraft(draft: WorkspaceDraft): void {
   }
 }
 
-export function hasInitializedGallery(): boolean {
+/** A batch only counts as imported after every gallery entry has committed. */
+export async function saveBatchResults(records: GalleryRecord[]): Promise<void> {
+  const db = await openDb();
   try {
-    return localStorage.getItem(KEY_GALLERY_INIT) === 'true';
-  } catch {
-    return false;
-  }
-}
-
-export function markGalleryInitialized(): void {
-  try {
-    localStorage.setItem(KEY_GALLERY_INIT, 'true');
-  } catch {
-    // Ignore storage errors
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_GALLERY, 'readwrite');
+      const store = tx.objectStore(STORE_GALLERY);
+      tx.oncomplete = () => resolve();
+      tx.onabort = tx.onerror = () => reject(tx.error);
+      try {
+        for (const record of records) store.put(record);
+      } catch (error) {
+        tx.abort();
+        reject(error);
+      }
+    });
+  } finally {
+    db.close();
   }
 }
 
 export async function saveGalleryRecord(record: GalleryRecord): Promise<void> {
-  markGalleryInitialized();
-  try {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_GALLERY, 'readwrite');
-      tx.objectStore(STORE_GALLERY).put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-    db.close();
-  } catch {
-    // Non-fatal fallback in restricted environments
-  }
+  await saveBatchResults([record]).catch(() => undefined);
 }
 
 export async function loadGalleryRecords(): Promise<GalleryRecord[]> {
@@ -274,7 +266,6 @@ export async function loadGalleryRecords(): Promise<GalleryRecord[]> {
 }
 
 export async function deleteGalleryRecord(id: string): Promise<void> {
-  markGalleryInitialized();
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
@@ -290,7 +281,6 @@ export async function deleteGalleryRecord(id: string): Promise<void> {
 }
 
 export async function clearGalleryRecords(): Promise<void> {
-  markGalleryInitialized();
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
@@ -398,10 +388,11 @@ export function loadAsyncBatchJobs(): AsyncBatchJobRecord[] {
   }
 }
 
-export function saveAsyncBatchJobs(jobs: AsyncBatchJobRecord[]): void {
+export function saveAsyncBatchJobs(jobs: AsyncBatchJobRecord[]): boolean {
   try {
-    localStorage.setItem(KEY_ASYNC_JOBS, JSON.stringify(jobs.slice(0, 50)));
+    localStorage.setItem(KEY_ASYNC_JOBS, JSON.stringify(jobs));
+    return true;
   } catch {
-    // Ignore
+    return false;
   }
 }

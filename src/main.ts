@@ -1,8 +1,10 @@
 import {
   cancelAsyncBatchJob,
   deleteAsyncBatchJob,
-  getAsyncBatchJobRaw,
-  importAsyncBatchJobResults,
+  batchState,
+  isActive,
+  mergeBatchList,
+  needsCheck,
   listAsyncBatchJobs,
   submitAsyncBatchJob,
 } from './api/asyncBatchApi';
@@ -29,11 +31,10 @@ import type {
   StudioTaskMode,
   ThinkingLevelOption,
 } from './types';
-import { buildDemoGalleryRecords } from './ui/demoMode';
+import { checkBatch } from './api/batchMonitor';
 import { closeStudioDialog, escapeHtml, initDialogEnhancements, qs, showToast } from './ui/dom';
 import { OpticalInspectorModal } from './ui/inspectorModal';
 import { HardMaskEditorModal } from './ui/maskEditor';
-import { renderOpticalViewfinder } from './ui/viewfinder';
 import {
   FullscreenController,
   ScreenWakeLockController,
@@ -57,7 +58,6 @@ import { expandPromptMatrix } from './utils/promptMatrix';
 import {
   clearGalleryRecords,
   deleteGalleryRecord,
-  hasInitializedGallery,
   loadAsyncBatchJobs,
   loadBatchQueue,
   loadGalleryRecords,
@@ -67,7 +67,7 @@ import {
   loadStudioConfig,
   loadThemePreference,
   loadWorkspaceDraft,
-  markGalleryInitialized,
+  saveBatchResults,
   saveApiKey,
   saveAsyncBatchJobs,
   saveBatchQueue,
@@ -99,6 +99,10 @@ class NanoBanana3StudioApp {
   private sharedMask: MaskData | undefined;
   private galleryFilter = '';
 
+  private submitting = false;
+  private checking = new Set<string>();
+  private pollTimer?: number;
+  private ready = false;
   private batchEngine = new LiveBatchQueueEngine();
   private wakeLock = new ScreenWakeLockController();
   private fullscreen: FullscreenController;
@@ -111,7 +115,9 @@ class NanoBanana3StudioApp {
     this.apiKey = savedKey.apiKey;
     this.persistApiKey = savedKey.persistInLocal;
     this.theme = loadThemePreference();
-    this.asyncJobs = loadAsyncBatchJobs();
+    this.asyncJobs = loadAsyncBatchJobs().filter(job => job.name).map(job => ({
+      ...job, state: batchState(job.state),
+    }));
     const draft = loadWorkspaceDraft();
     this.activeTab = draft.activeTab;
 
@@ -178,7 +184,6 @@ class NanoBanana3StudioApp {
     this.bindLifecyclePersistence();
     this.syncControlsFromConfig();
     this.updateApiKeyPill();
-    this.updateViewfinder();
     this.updateMatrixPreview();
     this.renderReferenceBank();
     this.renderQueue();
@@ -197,15 +202,19 @@ class NanoBanana3StudioApp {
       loadSharedMask(),
     ]);
 
-    if (storedGallery.length > 0) {
-      this.gallery = storedGallery;
-    } else if (!hasInitializedGallery()) {
-      this.gallery = buildDemoGalleryRecords();
-      markGalleryInitialized();
-      for (const rec of this.gallery) {
-        void saveGalleryRecord(rec);
+    this.gallery = storedGallery.filter(record => !record.isDemo && record.sourceEngine !== 'demo');
+    // Older builds marked even zero-image imports as complete. Offer manual recovery,
+    // without silently restoring images that the user deliberately deleted.
+    for (const job of this.asyncJobs) {
+      if (job.importedToGallery && job.importedCount == null && job.state === 'JOB_STATE_SUCCEEDED') {
+        const found = this.gallery.some(record => record.rawRequest?.batchJob === job.name);
+        if (!found) {
+          job.importedToGallery = false;
+          job.manualRetry = true;
+        }
       }
     }
+    this.renderAsyncJobs();
 
     if (storedQueue.length > 0 && this.queue.length === 0) {
       this.queue = storedQueue;
@@ -224,13 +233,14 @@ class NanoBanana3StudioApp {
     this.renderGallery();
     this.updateMatrixPreview();
     this.updateBadges();
+    this.ready = true;
+    this.scheduleChecks(0);
   }
 
   private bindLifecyclePersistence(): void {
     const flushSync = () => {
       saveBatchQueueLightSync(this.queue);
       saveStudioConfig(this.config);
-      saveAsyncBatchJobs(this.asyncJobs);
       this.persistDraft();
     };
 
@@ -239,11 +249,14 @@ class NanoBanana3StudioApp {
     document.addEventListener('freeze', flushSync);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') flushSync();
+      else this.scheduleChecks(0);
     });
 
+    window.addEventListener('online', () => this.scheduleChecks(0));
+    window.addEventListener('pageshow', () => this.scheduleChecks(0));
     window.addEventListener('beforeunload', (e) => {
       flushSync();
-      if (this.batchEngine.isRunning) {
+      if (this.batchEngine.isRunning || this.submitting) {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -300,48 +313,10 @@ class NanoBanana3StudioApp {
       modelSelect.appendChild(opt);
     }
 
-    // 2. 7 Task Mode buttons (drawer) + compact quick select (composer dock)
-    const modeGrid = qs<HTMLElement>('#task-mode-grid');
     const modeQuick = qs<HTMLSelectElement>('#select-mode-quick');
-    modeGrid.innerHTML = '';
-    modeQuick.innerHTML = '';
-    for (const mode of TASK_MODES) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'mode-card';
-      btn.dataset.taskMode = mode.id;
-      btn.title = mode.description;
-      btn.innerHTML = `
-        <svg class="mode-card-icon" aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8">
-          <path d="${mode.iconPath}" />
-        </svg>
-        <span class="mode-card-name">${escapeHtml(mode.shortLabel)}</span>
-      `;
-      btn.addEventListener('click', () => this.setTaskMode(mode.id));
-      modeGrid.appendChild(btn);
-
-      const opt = document.createElement('option');
-      opt.value = mode.id;
-      opt.textContent = mode.shortLabel;
-      modeQuick.appendChild(opt);
-    }
-
-    // 3. Aspect ratios (both drawer & quick dock)
-    const ratioSelect = qs<HTMLSelectElement>('#select-aspect-ratio');
+    for (const mode of TASK_MODES) modeQuick.add(new Option(mode.shortLabel, mode.id));
     const ratioQuick = qs<HTMLSelectElement>('#select-aspect-ratio-quick');
-    ratioSelect.innerHTML = '';
-    ratioQuick.innerHTML = '';
-    for (const r of ASPECT_RATIOS) {
-      const opt1 = document.createElement('option');
-      opt1.value = r.value;
-      opt1.textContent = r.label;
-      ratioSelect.appendChild(opt1);
-
-      const opt2 = document.createElement('option');
-      opt2.value = r.value;
-      opt2.textContent = r.label;
-      ratioQuick.appendChild(opt2);
-    }
+    for (const ratio of ASPECT_RATIOS) ratioQuick.add(new Option(ratio.label, ratio.value));
 
     // 4. Safety settings 9-category grid
     const safetyGrid = qs<HTMLElement>('#safety-settings-grid');
@@ -400,7 +375,6 @@ class NanoBanana3StudioApp {
     // Settings Slide-Over Drawer
     const drawer = qs<HTMLDialogElement>('#settings-drawer');
     qs<HTMLButtonElement>('#btn-open-settings-drawer').addEventListener('click', () => {
-      this.updateViewfinder();
       drawer.showModal();
     });
     qs<HTMLButtonElement>('#btn-close-settings-drawer').addEventListener('click', () => {
@@ -444,11 +418,6 @@ class NanoBanana3StudioApp {
       saveStudioConfig(this.config);
     });
 
-    qs<HTMLButtonElement>('#btn-open-mask-editor-deck').addEventListener('click', async () => {
-      await this.closeDrawerIfOpen();
-      this.openMaskEditorForShared();
-    });
-
     qs<HTMLButtonElement>('#btn-open-mask-inline').addEventListener('click', () => {
       this.openMaskEditorForShared();
     });
@@ -470,7 +439,6 @@ class NanoBanana3StudioApp {
       this.config.aspectRatio = (e.target as HTMLSelectElement).value as AspectRatioOption;
       this.persistConfigAndRefresh();
     };
-    qs<HTMLSelectElement>('#select-aspect-ratio').addEventListener('change', onRatioChange);
     qs<HTMLSelectElement>('#select-aspect-ratio-quick').addEventListener('change', onRatioChange);
 
     qs<HTMLSelectElement>('#select-mime-type').addEventListener('change', (e) => {
@@ -622,9 +590,11 @@ class NanoBanana3StudioApp {
     });
 
     // Queue execution controls
-    qs<HTMLButtonElement>('#btn-run-batch').addEventListener('click', () => {
-      void this.startLiveBatch();
+    qs<HTMLInputElement>('#check-live').addEventListener('change', () => {
+      this.updateExecutionMode();
+      this.renderQueue();
     });
+    this.updateExecutionMode();
 
     qs<HTMLButtonElement>('#btn-pause-batch').addEventListener('click', () => {
       const btn = qs<HTMLButtonElement>('#btn-pause-batch');
@@ -678,17 +648,6 @@ class NanoBanana3StudioApp {
         isRunning: false,
         isPaused: false,
       });
-    });
-
-    qs<HTMLButtonElement>('#btn-send-to-async').addEventListener('click', () => {
-      this.switchTab('async-batch');
-      qs<HTMLInputElement>('#input-async-display-name').focus();
-    });
-
-    // Async Batch API handlers
-    qs<HTMLFormElement>('#async-submit-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      await this.handleSubmitAsyncBatch();
     });
 
     qs<HTMLButtonElement>('#btn-refresh-async-jobs').addEventListener('click', async () => {
@@ -800,7 +759,7 @@ class NanoBanana3StudioApp {
 
       this.persistConfigAndRefresh();
       this.updateApiKeyPill();
-      showToast('保存', 'ok');
+      this.scheduleChecks(0);
       void closeStudioDialog(dialog);
     });
   }
@@ -838,7 +797,6 @@ class NanoBanana3StudioApp {
   private persistConfigAndRefresh(): void {
     saveStudioConfig(this.config);
     this.syncControlsFromConfig();
-    this.updateViewfinder();
     this.updateMatrixPreview();
     this.renderQueue();
   }
@@ -847,18 +805,10 @@ class NanoBanana3StudioApp {
     const modelMeta = STUDIO_MODELS.find((m) => m.id === this.config.model) ?? STUDIO_MODELS[0];
 
     qs<HTMLSelectElement>('#select-model').value = this.config.model;
-    qs<HTMLElement>('#deck-api-version-tag').textContent = this.config.apiVersion;
     qs<HTMLSelectElement>('#select-mode-quick').value = this.config.taskMode;
-
-    document.querySelectorAll<HTMLButtonElement>('.mode-card').forEach((card) => {
-      const selected = card.dataset.taskMode === this.config.taskMode;
-      card.classList.toggle('is-selected', selected);
-      card.setAttribute('aria-pressed', selected ? 'true' : 'false');
-    });
 
     qs<HTMLElement>('#subpanel-layer-decompose').hidden = this.config.taskMode !== 'layer_decompose';
     qs<HTMLElement>('#subpanel-perception').hidden = this.config.taskMode !== 'dense_perception';
-    qs<HTMLElement>('#subpanel-hard-mask').hidden = this.config.taskMode !== 'hard_mask';
     qs<HTMLElement>('#composer-mask-bar').hidden = this.config.taskMode !== 'hard_mask';
 
     qs<HTMLInputElement>('#input-layer-count').value = String(this.config.layerCount);
@@ -868,22 +818,16 @@ class NanoBanana3StudioApp {
     const pill512 = document.querySelector<HTMLElement>('[data-size-option="512"]');
     const pill8k = document.querySelector<HTMLElement>('[data-size-option="8K"]');
     if (pill512) pill512.hidden = !modelMeta.supports512;
-    if (pill8k) {
-      pill8k.style.opacity = modelMeta.supports8K ? '1' : '0.45';
-      pill8k.title = modelMeta.supports8K ? '8K' : 'NB3';
-    }
+    if (pill8k) pill8k.hidden = !modelMeta.supports8K;
 
     const sizeRadio = document.querySelector<HTMLInputElement>(
       `input[name="imageSize"][value="${this.config.imageSize}"]`,
     );
     if (sizeRadio) sizeRadio.checked = true;
 
-    const ratioSel = qs<HTMLSelectElement>('#select-aspect-ratio');
     const ratioQuick = qs<HTMLSelectElement>('#select-aspect-ratio-quick');
-    ratioSel.value = this.config.aspectRatio;
     ratioQuick.value = this.config.aspectRatio;
-    ratioSel.disabled = this.config.taskMode === 'upscale';
-    ratioQuick.disabled = this.config.taskMode === 'upscale';
+    ratioQuick.hidden = this.config.taskMode === 'upscale';
 
     qs<HTMLSelectElement>('#select-mime-type').value = this.config.mimeType;
     qs<HTMLSelectElement>('#select-background').value = this.config.background;
@@ -905,16 +849,6 @@ class NanoBanana3StudioApp {
     qs<HTMLInputElement>('#check-auto-seed').checked = this.config.autoIncrementSeed;
   }
 
-  private updateViewfinder(): void {
-    renderOpticalViewfinder(
-      qs<HTMLElement>('#optical-viewfinder'),
-      qs<HTMLElement>('#viewfinder-mp-tag'),
-      this.config.aspectRatio,
-      this.config.imageSize,
-      this.config.taskMode,
-    );
-  }
-
   private updateApiKeyPill(): void {
     const dot = qs<HTMLElement>('#api-key-dot');
     const label = qs<HTMLElement>('#api-key-status-label');
@@ -934,7 +868,7 @@ class NanoBanana3StudioApp {
     this.activeTab = tab;
     const titles: Record<ActiveTab, string> = {
       'live-queue': 'NB3',
-      'async-batch': 'Batch | NB3',
+      'async-batch': '履歴 | NB3',
       gallery: '出力 | NB3',
     };
     document.title = titles[this.activeTab];
@@ -947,6 +881,7 @@ class NanoBanana3StudioApp {
     qs<HTMLElement>('#view-async-batch').hidden = this.activeTab !== 'async-batch';
     qs<HTMLElement>('#view-gallery').hidden = this.activeTab !== 'gallery';
     if (persist) this.persistDraft();
+    if (tab === 'async-batch') this.scheduleChecks(0);
   }
 
   private updateBadges(): void {
@@ -955,14 +890,14 @@ class NanoBanana3StudioApp {
     qBadge.hidden = this.queue.length === 0;
 
     const aBadge = qs<HTMLElement>('#nav-async-count');
-    aBadge.textContent = String(this.asyncJobs.length);
-    aBadge.hidden = this.asyncJobs.length === 0;
+    const pending = this.asyncJobs.filter(needsCheck).length;
+    aBadge.textContent = String(pending);
+    aBadge.hidden = !pending;
 
     const gBadge = qs<HTMLElement>('#nav-gallery-count');
     gBadge.textContent = String(this.gallery.length);
     gBadge.hidden = this.gallery.length === 0;
 
-    qs<HTMLElement>('#async-queue-badge').textContent = String(this.queue.length);
   }
 
   private async addReferenceFiles(files: File[]): Promise<void> {
@@ -1165,13 +1100,31 @@ class NanoBanana3StudioApp {
     };
   }
 
+  private get liveMode(): boolean {
+    return qs<HTMLInputElement>('#check-live').checked;
+  }
+
+  private updateExecutionMode(): void {
+    qs<HTMLButtonElement>('#btn-add-and-run').textContent = this.liveMode ? '即時実行' : 'バッチ送信';
+    qs<HTMLElement>('#live-options').hidden = !this.liveMode;
+    qs<HTMLElement>('#live-mime').hidden = !this.liveMode;
+    qs<HTMLElement>('#batch-options').hidden = this.liveMode;
+    qs<HTMLElement>('#api-live-options').hidden = !this.liveMode;
+  }
+
+  private runQueue(): void {
+    if (this.liveMode) void this.startLiveBatch();
+    else void this.handleSubmitAsyncBatch();
+  }
+
   private enqueueFromComposer(runImmediately: boolean): void {
+    if (this.submitting || this.batchEngine.isRunning) return;
     const promptEl = qs<HTMLTextAreaElement>('#composer-prompt');
     const rawPrompt = promptEl.value.trim();
     const attachGlobal = qs<HTMLInputElement>('#composer-attach-global-refs').checked;
 
-    if (runImmediately && !rawPrompt && this.queue.length > 0 && this.config.taskMode !== 'upscale') {
-      void this.startLiveBatch();
+    if (runImmediately && !rawPrompt && this.queue.some(item => item.status === 'queued')) {
+      this.runQueue();
       return;
     }
 
@@ -1207,18 +1160,13 @@ class NanoBanana3StudioApp {
       promptEl.value = '';
       this.updateMatrixPreview();
       this.persistDraft();
-      if (!runImmediately) {
-        showToast(`+${prompts.length}件`, 'ok');
-      }
     }
 
     this.persistQueue();
     this.renderQueue();
     this.updateBadges();
 
-    if (runImmediately) {
-      void this.startLiveBatch();
-    }
+    if (runImmediately) this.runQueue();
   }
 
   private renderQueue(): void {
@@ -1242,7 +1190,7 @@ class NanoBanana3StudioApp {
     section.hidden = false;
 
     const hasFailures = this.queue.some((it) => it.status === 'failed' || it.status === 'cancelled');
-    retryBtn.hidden = !hasFailures || this.batchEngine.isRunning;
+    retryBtn.hidden = !this.liveMode || !hasFailures || this.batchEngine.isRunning;
 
     if (!this.batchEngine.isRunning) {
       const completed = this.queue.filter((it) => it.status === 'completed').length;
@@ -1441,7 +1389,8 @@ class NanoBanana3StudioApp {
 
     readout.textContent = `${stats.completed}/${stats.total}${stats.elapsedMs > 0 ? ` · ${formatDuration(stats.elapsedMs)}` : ''}`;
 
-    qs<HTMLButtonElement>('#btn-run-batch').hidden = stats.isRunning;
+    qs<HTMLButtonElement>('#btn-add-and-run').disabled = stats.isRunning;
+    qs<HTMLInputElement>('#check-live').disabled = stats.isRunning;
     qs<HTMLButtonElement>('#btn-pause-batch').hidden = !stats.isRunning;
     qs<HTMLButtonElement>('#btn-cancel-batch').hidden = !stats.isRunning;
   }
@@ -1531,153 +1480,171 @@ class NanoBanana3StudioApp {
   }
 
   private async handleSubmitAsyncBatch(): Promise<void> {
+    if (this.submitting || this.batchEngine.isRunning) return;
     if (!this.apiKey) {
-      showToast('API Key未設定', 'warn');
       qs<HTMLButtonElement>('#btn-open-api-settings').click();
       return;
     }
-    if (this.queue.length === 0) {
-      showToast('キュー空', 'warn');
-      return;
+    const items = this.queue.filter(item => item.status === 'queued');
+    if (!items.length) return;
+    for (const [i, item] of items.entries()) {
+      const error = validateBatchItem(this.config, item, this.references, i).find(v => v.level === 'error');
+      if (error) return showToast(error.message, 'error');
+      if (item.overrides.previousInteractionId) {
+        return showToast('追加編集には設定で即時実行を選択してください', 'warn');
+      }
     }
 
-    const displayName = qs<HTMLInputElement>('#input-async-display-name').value.trim();
+    const displayName = qs<HTMLInputElement>('#input-async-display-name');
     const transport = qs<HTMLSelectElement>('#select-async-transport').value as 'auto' | 'inline' | 'file';
-    const submitBtn = qs<HTMLButtonElement>('#btn-submit-async-job');
-
-    submitBtn.disabled = true;
+    const submit = qs<HTMLButtonElement>('#btn-add-and-run');
+    this.submitting = true;
+    submit.disabled = true;
+    submit.textContent = '送信中…';
+    qs<HTMLElement>('#queue-section').inert = true;
+    qs<HTMLInputElement>('#check-live').disabled = true;
     try {
-      showToast('送信中...', 'info');
       const job = await submitAsyncBatchJob(
-        this.apiKey,
-        displayName,
-        this.config,
-        this.queue,
-        this.references,
-        transport,
+        this.apiKey, displayName.value, structuredClone(this.config), items, [...this.references], transport,
       );
-      this.asyncJobs.unshift(job);
-      saveAsyncBatchJobs(this.asyncJobs);
-      this.renderAsyncJobs();
+      this.asyncJobs = [job, ...this.asyncJobs.filter(other => other.name !== job.name)];
+      this.persistJobs();
+      this.queue = this.queue.filter(item => !items.includes(item));
+      this.persistQueue();
+      this.renderQueue();
       this.updateBadges();
-      showToast('送信完了', 'ok');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), 'error');
+      displayName.value = '';
+      this.switchTab('async-batch');
+    } catch (error) {
+      const message = error instanceof TypeError ? '送信状況不明。再送前に同期してください'
+        : error instanceof Error ? error.message : String(error);
+      showToast(message, 'error');
     } finally {
-      submitBtn.disabled = false;
+      this.submitting = false;
+      submit.disabled = false;
+      qs<HTMLElement>('#queue-section').inert = false;
+      qs<HTMLInputElement>('#check-live').disabled = false;
+      this.updateExecutionMode();
+    }
+  }
+
+  private persistJobs(): void {
+    if (!saveAsyncBatchJobs(this.asyncJobs)) showToast('履歴を保存できません。空き容量を確認してください', 'error');
+    this.renderAsyncJobs();
+    this.updateBadges();
+  }
+
+  private scheduleChecks(delay = 30_000): void {
+    window.clearTimeout(this.pollTimer);
+    if (!this.ready || !this.apiKey || !this.asyncJobs.some(needsCheck)) return;
+    this.pollTimer = window.setTimeout(async () => {
+      for (const job of this.asyncJobs.filter(needsCheck)) await this.checkJob(job.name);
+      this.scheduleChecks();
+    }, delay);
+  }
+
+  private async checkJob(name: string, manual = false): Promise<void> {
+    const job = this.asyncJobs.find(item => item.name === name);
+    if (!job || this.checking.has(name) || job.importedToGallery) return;
+    if (!this.apiKey) {
+      if (manual) qs<HTMLButtonElement>('#btn-open-api-settings').click();
+      return;
+    }
+    this.checking.add(name);
+    try {
+      const updated = await checkBatch(this.apiKey, job, async records => {
+        // Keep images available for download even when local storage is full.
+        const ids = new Set(records.map(record => record.id));
+        this.gallery = [...records, ...this.gallery.filter(record => !ids.has(record.id))];
+        this.renderGallery();
+        this.updateBadges();
+        await saveBatchResults(records);
+      }, manual);
+      this.asyncJobs = this.asyncJobs.map(item => item.name === name ? updated : item);
+      if (manual && updated.importedToGallery) this.switchTab('gallery');
+    } finally {
+      this.checking.delete(name);
+      this.persistJobs();
     }
   }
 
   private async handleRefreshAsyncJobs(): Promise<void> {
     if (!this.apiKey) {
-      showToast('API Key未設定', 'warn');
+      qs<HTMLButtonElement>('#btn-open-api-settings').click();
       return;
     }
+    const refresh = qs<HTMLButtonElement>('#btn-refresh-async-jobs');
+    refresh.disabled = true;
     try {
-      const serverJobs = await listAsyncBatchJobs(this.apiKey);
-      this.asyncJobs = serverJobs;
-      saveAsyncBatchJobs(this.asyncJobs);
-      this.renderAsyncJobs();
-      this.updateBadges();
-      showToast(`${serverJobs.length}件同期`, 'ok');
+      const remote = await listAsyncBatchJobs(this.apiKey);
+      this.asyncJobs = mergeBatchList(this.asyncJobs, remote);
+      this.persistJobs();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      refresh.disabled = false;
+      this.scheduleChecks(0);
     }
   }
 
   private renderAsyncJobs(): void {
     const list = qs<HTMLElement>('#async-jobs-list');
-    if (this.asyncJobs.length === 0) {
-      list.innerHTML = '';
-      return;
-    }
-
-    list.innerHTML = '';
+    list.replaceChildren();
+    const labels: Record<string, string> = {
+      JOB_STATE_PENDING: '待機中', JOB_STATE_UNSPECIFIED: '待機中',
+      JOB_STATE_RUNNING: '処理中', JOB_STATE_SUCCEEDED: '未取得',
+      JOB_STATE_CANCELLED: 'キャンセル済み', JOB_STATE_EXPIRED: '期限切れ', JOB_STATE_FAILED: '失敗',
+    };
     for (const job of this.asyncJobs) {
       const card = document.createElement('article');
       card.className = 'async-job-card';
-      const stateTone =
-        job.state === 'JOB_STATE_SUCCEEDED'
-          ? 'completed'
-          : job.state === 'JOB_STATE_FAILED'
-            ? 'failed'
-            : job.state === 'JOB_STATE_CANCELLED' || job.state === 'JOB_STATE_EXPIRED'
-              ? 'cancelled'
-              : 'running';
-
+      const active = isActive(job);
+      const succeeded = job.state === 'JOB_STATE_SUCCEEDED';
+      const status = job.importedToGallery ? (job.errorMessage ? '要確認' : '出力済み') : job.manualRetry && job.errorMessage ? '取得失敗'
+        : labels[job.state] ?? '状態不明';
+      const tone = job.errorMessage ? 'failed' : job.importedToGallery ? 'completed'
+        : active || succeeded ? 'running' : job.state === 'JOB_STATE_FAILED' ? 'failed' : 'cancelled';
+      const count = job.importedCount != null && job.requestCount && job.importedCount < job.requestCount
+        ? `${job.importedCount}/${job.requestCount}` : job.requestCount;
+      const canImport = !job.importedToGallery && (succeeded || (active && job.manualRetry));
       card.innerHTML = `
         <div class="async-job-info">
           <div class="queue-item-head">
             <span class="async-job-title">${escapeHtml(job.displayName)}</span>
-            <span class="status-pill" data-status="${stateTone}">${escapeHtml(job.state.replace('JOB_STATE_', ''))}</span>
+            <span class="status-pill" data-status="${tone}">${status}</span>
+            ${count ? `<span class="async-job-sub">${count}件</span>` : ''}
           </div>
-          <span class="async-job-sub">${escapeHtml(job.name)}${job.requestCount ? ` · ${job.requestCount}` : ''}</span>
           ${job.errorMessage ? `<span class="queue-error-msg">${escapeHtml(job.errorMessage)}</span>` : ''}
         </div>
         <div class="async-job-actions">
-          <button type="button" class="btn-secondary btn-sm" data-job-action="poll">更新</button>
-          ${job.state === 'JOB_STATE_SUCCEEDED' ? `<button type="button" class="btn-primary btn-sm" data-job-action="import">取込</button>` : ''}
-          ${stateTone === 'running' ? `<button type="button" class="btn-ghost btn-sm" data-job-action="cancel">停止</button>` : ''}
-          <button type="button" class="btn-ghost btn-sm" data-job-action="delete">×</button>
+          ${canImport ? `<button type="button" class="btn-primary btn-sm" data-job-action="import">${job.errorMessage ? '再取得' : '取得'}</button>` : ''}
+          ${active ? '<button type="button" class="btn-ghost btn-sm" data-job-action="cancel">停止</button>'
+            : '<button type="button" class="btn-ghost btn-sm" data-job-action="delete" aria-label="削除">×</button>'}
         </div>
       `;
-
-      card.querySelector('[data-job-action="poll"]')?.addEventListener('click', async () => {
-        try {
-          const { record } = await getAsyncBatchJobRaw(this.apiKey, job.name);
-          Object.assign(job, record);
-          saveAsyncBatchJobs(this.asyncJobs);
-          this.renderAsyncJobs();
-          showToast(record.state.replace('JOB_STATE_', ''), 'info');
-        } catch (err) {
-          showToast(String(err), 'error');
-        }
-      });
-
       card.querySelector('[data-job-action="import"]')?.addEventListener('click', async () => {
-        try {
-          const { records } = await importAsyncBatchJobResults(this.apiKey, job.name);
-          for (const rec of records) {
-            this.gallery.unshift(rec);
-            await saveGalleryRecord(rec);
-          }
-          job.importedToGallery = true;
-          saveAsyncBatchJobs(this.asyncJobs);
-          this.renderGallery();
-          this.updateBadges();
-          this.switchTab('gallery');
-          showToast(`+${records.length}件`, 'ok');
-        } catch (err) {
-          showToast(String(err), 'error');
-        }
+        await this.checkJob(job.name, true);
+        this.scheduleChecks();
       });
-
       card.querySelector('[data-job-action="cancel"]')?.addEventListener('click', async () => {
         try {
           await cancelAsyncBatchJob(this.apiKey, job.name);
-          job.state = 'JOB_STATE_CANCELLED';
-          saveAsyncBatchJobs(this.asyncJobs);
-          this.renderAsyncJobs();
-          showToast('停止', 'warn');
+          await this.checkJob(job.name, true);
+          this.scheduleChecks();
         } catch (err) {
           showToast(String(err), 'error');
         }
       });
-
       card.querySelector('[data-job-action="delete"]')?.addEventListener('click', async () => {
+        if (this.checking.has(job.name)) return;
         try {
-          if (this.apiKey) {
-            await deleteAsyncBatchJob(this.apiKey, job.name).catch(() => undefined);
-          }
-          this.asyncJobs = this.asyncJobs.filter((j) => j.name !== job.name);
-          saveAsyncBatchJobs(this.asyncJobs);
-          this.renderAsyncJobs();
-          this.updateBadges();
+          if (this.apiKey) await deleteAsyncBatchJob(this.apiKey, job.name);
+          this.asyncJobs = this.asyncJobs.filter(item => item.name !== job.name);
+          this.persistJobs();
         } catch (err) {
           showToast(String(err), 'error');
         }
       });
-
       list.appendChild(card);
     }
   }
@@ -1694,8 +1661,9 @@ class NanoBanana3StudioApp {
     const grid = qs<HTMLElement>('#gallery-grid');
     const items = this.getFilteredGallery();
 
+    qs<HTMLElement>('.gallery-toolbar').hidden = !this.gallery.length;
     if (items.length === 0) {
-      grid.innerHTML = `<div class="empty-whisper">—</div>`;
+      grid.innerHTML = `<div class="empty-whisper">画像なし</div>`;
       return;
     }
 
@@ -1719,7 +1687,7 @@ class NanoBanana3StudioApp {
         <div class="gallery-card-bar">
           <span class="gallery-card-title">${escapeHtml(rec.title)}</span>
           <div class="gallery-card-actions">
-            <button type="button" class="btn-ghost btn-sm" data-gal-action="download">DL</button>
+            <button type="button" class="btn-ghost btn-sm" data-gal-action="download">保存</button>
             <button type="button" class="btn-ghost btn-sm" data-gal-action="delete" aria-label="削除">×</button>
           </div>
         </div>

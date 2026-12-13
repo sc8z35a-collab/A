@@ -23,7 +23,6 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -33,17 +32,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.nb3.studio.model.AspectRatioOption
 import com.nb3.studio.model.BackgroundMode
 import com.nb3.studio.model.ImageSizeOption
 import com.nb3.studio.model.OutputMimeType
 import com.nb3.studio.model.PerceptionPreset
-import com.nb3.studio.model.ReferenceAsset
 import com.nb3.studio.model.STUDIO_MODELS
 import com.nb3.studio.model.StudioConfig
 import com.nb3.studio.model.TaskMode
 import com.nb3.studio.model.ThinkingLevelOption
-import com.nb3.studio.model.getResolutionSpec
 import com.nb3.studio.ui.components.MinimalChip
 import com.nb3.studio.ui.theme.LocalStudioPalette
 
@@ -51,7 +47,6 @@ import com.nb3.studio.ui.theme.LocalStudioPalette
 @Composable
 fun SettingsBottomSheet(
     config: StudioConfig,
-    references: List<ReferenceAsset>,
     hasMask: Boolean,
     onDismiss: () -> Unit,
     onUpdateConfig: ((StudioConfig) -> StudioConfig) -> Unit,
@@ -59,13 +54,6 @@ fun SettingsBottomSheet(
 ) {
     val palette = LocalStudioPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val modelMeta = remember(config.model) {
-        STUDIO_MODELS.firstOrNull { it.id == config.model } ?: STUDIO_MODELS.first()
-    }
-    val resSpec = remember(config.aspectRatio, config.imageSize) {
-        getResolutionSpec(config.aspectRatio, config.imageSize)
-    }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -80,48 +68,7 @@ fun SettingsBottomSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Model
-            SettingBlock("モデル") {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    STUDIO_MODELS.forEach { m ->
-                        MinimalChip(
-                            label = "${m.shortName} · ${m.badge}",
-                            selected = config.model == m.id,
-                            onClick = {
-                                onUpdateConfig { cur ->
-                                    val nextSize = if (!m.supports8K && cur.imageSize == ImageSizeOption.S8K) {
-                                        ImageSizeOption.S4K
-                                    } else if (!m.supports512 && cur.imageSize == ImageSizeOption.S512) {
-                                        ImageSizeOption.S1K
-                                    } else {
-                                        cur.imageSize
-                                    }
-                                    cur.copy(model = m.id, imageSize = nextSize)
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-
-            // Mode
-            SettingBlock("モード") {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    TaskMode.entries.forEach { mode ->
-                        MinimalChip(
-                            label = mode.shortLabel,
-                            selected = config.taskMode == mode,
-                            onClick = { onUpdateConfig { it.copy(taskMode = mode) } },
-                        )
-                    }
-                }
-
+            if (config.taskMode in setOf(TaskMode.LAYER_DECOMPOSE, TaskMode.DENSE_PERCEPTION, TaskMode.HARD_MASK)) {
                 if (config.taskMode == TaskMode.LAYER_DECOMPOSE) {
                     Spacer(Modifier.height(8.dp))
                     Row(
@@ -158,50 +105,10 @@ fun SettingsBottomSheet(
                 if (config.taskMode == TaskMode.HARD_MASK) {
                     Spacer(Modifier.height(8.dp))
                     MinimalChip(
-                        label = if (hasMask) "マスク再描画 (済)" else "マスク描画を開く (${references.size}枚)",
+                        label = if (hasMask) "マスク再描画" else "マスク描画",
                         selected = true,
                         onClick = onOpenMaskEditor,
                     )
-                }
-            }
-
-            // Resolution
-            SettingBlock("解像度 · ${resSpec.width}×${resSpec.height}") {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val sizes = buildList {
-                        if (modelMeta.supports512) add(ImageSizeOption.S512)
-                        add(ImageSizeOption.S1K)
-                        add(ImageSizeOption.S2K)
-                        add(ImageSizeOption.S4K)
-                        if (modelMeta.supports8K) add(ImageSizeOption.S8K)
-                    }
-                    sizes.forEach { sz ->
-                        MinimalChip(
-                            label = sz.wireValue,
-                            selected = config.imageSize == sz,
-                            onClick = { onUpdateConfig { it.copy(imageSize = sz) } },
-                        )
-                    }
-                }
-            }
-
-            if (config.taskMode != TaskMode.UPSCALE) {
-                SettingBlock("比率") {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        AspectRatioOption.entries.forEach { ratio ->
-                            MinimalChip(
-                                label = ratio.label,
-                                selected = config.aspectRatio == ratio,
-                                onClick = { onUpdateConfig { it.copy(aspectRatio = ratio) } },
-                            )
-                        }
-                    }
                 }
             }
 

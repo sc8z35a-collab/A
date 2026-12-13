@@ -69,9 +69,7 @@ export async function verifyGeminiApiKey(apiKey: string): Promise<ApiKeyCheckRes
 
     return {
       ok: true,
-      message: hasNanoBanana3
-        ? 'APIキー接続確認OK — Nano Banana 3 (gemini-nano-banana-3) 利用可能'
-        : `APIキー接続確認OK（${names.length}モデル検出 — 8K/NB3実行にはPaid Tierキーが必要です）`,
+      message: hasNanoBanana3 ? '接続済み' : '接続済み。NB3 は一覧にありません',
       hasNanoBanana3,
       availableImageModels: imageModels,
     };
