@@ -5,14 +5,10 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.work.Constraints
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.OutOfQuotaPolicy
-import androidx.work.WorkManager
 import com.nb3.studio.NB3Application
 import com.nb3.studio.engine.RequestBuilder
+import com.nb3.studio.engine.needsCheck
+import com.nb3.studio.engine.succeeded
 import com.nb3.studio.graphics.HighResImageEngine
 import com.nb3.studio.model.AsyncBatchJobRecord
 import com.nb3.studio.model.BatchItemStatus
@@ -42,10 +38,9 @@ enum class StudioTab(val label: String) {
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = NB3Application.from(application).repository
-    private val workManager = WorkManager.getInstance(application)
 
     val persistedState: StateFlow<StudioPersistedState> = repo.state
-    val isMonitorActive: StateFlow<Boolean> = repo.isBatchRunning
+    val saveFailed = repo.saveFailed
 
     private val _activeTab = MutableStateFlow(StudioTab.BATCH)
     val activeTab: StateFlow<StudioTab> = _activeTab.asStateFlow()
@@ -84,11 +79,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
     init {
-        // Resume lightweight cloud monitor automatically if any cloud Batch job is still pending/running
-        val hasActiveCloudJobs = persistedState.value.asyncJobs.any { isJobActive(it.state) }
-        if (hasActiveCloudJobs && repo.secureKeyStore.hasApiKey()) {
-            ensureBatchMonitorRunning()
-        }
+        ensureBatchMonitorRunning()
     }
 
     fun setTab(tab: StudioTab) {
@@ -146,7 +137,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 repo.updateState { st ->
                     st.copy(references = (st.references + imported).take(14))
                 }
-                showToast("参考画像 +${imported.size}")
             }
         }
     }
@@ -217,7 +207,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 promptDraft = if (clearDraft) "" else cur.promptDraft,
             )
         }
-        showToast(if (items.size > 1) "${items.size}件をバッチキューに追加" else "バッチキューに追加")
         return items.size
     }
 
@@ -321,14 +310,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }.onSuccess { job ->
                 repo.updateStateAndPersist { cur ->
                     cur.copy(
-                        queue = emptyList(),
-                        promptDraft = "",
+                        queue = cur.queue.filterNot { it in st.queue },
+                        promptDraft = cur.promptDraft.takeUnless { it == st.promptDraft }.orEmpty(),
                         asyncJobs = listOf(job) + cur.asyncJobs.filterNot { it.name == job.name },
                     )
                 }
                 ensureBatchMonitorRunning()
-                val stageInfo = job.stageLabel?.let { " ($it)" } ?: ""
-                showToast("Batch送信完了 · ${allItems.size}件$stageInfo")
             }.onFailure { err ->
                 showToast(err.message ?: "Batch送信エラー")
             }
@@ -337,148 +324,53 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun ensureBatchMonitorRunning() {
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
-        val request = OneTimeWorkRequestBuilder<BatchExecutionWorker>()
-            .setConstraints(constraints)
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .build()
-        workManager.enqueueUniqueWork(
-            BatchExecutionWorker.UNIQUE_WORK_NAME,
-            ExistingWorkPolicy.KEEP,
-            request,
-        )
+        if (repo.secureKeyStore.hasApiKey()) {
+            BatchExecutionWorker.schedule(repo.appContext, persistedState.value.asyncJobs)
+        }
     }
 
-    fun refreshAsyncBatches() {
-        val apiKey = repo.secureKeyStore.loadApiKey()
-        if (apiKey.isBlank()) {
+    fun refreshAsyncBatches() = runJobAction { key ->
+        val synced = repo.batchMonitor.refresh(key)
+        for (job in synced.asyncJobs) {
+            if (job.needsCheck && job.succeeded) repo.batchMonitor.check(key, job.name)
+        }
+    }
+
+    fun importAsyncBatchResults(job: AsyncBatchJobRecord) = runJobAction { key ->
+        if (repo.batchMonitor.check(key, job.name, manual = true) > 0) {
+            _activeTab.value = StudioTab.GALLERY
+        }
+    }
+
+    fun cancelAsyncBatch(jobName: String) = runJobAction { key ->
+        repo.apiClient.cancelAsyncBatchJob(key, jobName)
+        repo.batchMonitor.check(key, jobName, manual = true)
+    }
+
+    fun deleteAsyncBatch(jobName: String) = runJobAction { key ->
+        repo.apiClient.deleteAsyncBatchJob(key, jobName)
+        repo.updateStateAndPersist { cur -> cur.copy(asyncJobs = cur.asyncJobs.filterNot { it.name == jobName }) }
+    }
+
+    private fun runJobAction(action: suspend (String) -> Unit) {
+        val key = repo.secureKeyStore.loadApiKey()
+        if (key.isBlank()) {
             _showApiDialog.value = true
             return
         }
         if (_isRefreshingJobs.value) return
-
         viewModelScope.launch {
             _isRefreshingJobs.value = true
-            runCatching { repo.apiClient.listAsyncBatchJobs(apiKey) }
-                .onSuccess { remoteList ->
-                    val existingByName = persistedState.value.asyncJobs.associateBy { it.name }
-                    val merged = remoteList.map { remote ->
-                        val local = existingByName[remote.name]
-                        if (local != null) {
-                            remote.copy(
-                                importedToGallery = local.importedToGallery,
-                                taskMode = local.taskMode,
-                                imageSize = local.imageSize,
-                                aspectRatio = local.aspectRatio,
-                                background = local.background,
-                                baseReferenceFilePath = local.baseReferenceFilePath,
-                                chainedTargetSize = local.chainedTargetSize,
-                                stageLabel = local.stageLabel,
-                                errorMessage = remote.errorMessage ?: local.errorMessage,
-                            )
-                        } else {
-                            remote
-                        }
-                    }
-                    repo.updateStateAndPersist { it.copy(asyncJobs = merged) }
-                    if (merged.any { isJobActive(it.state) }) {
-                        ensureBatchMonitorRunning()
-                    }
-                    showToast("${merged.size}件同期")
-                }
-                .onFailure { err -> showToast(err.message ?: "同期エラー") }
-            _isRefreshingJobs.value = false
-        }
-    }
-
-    fun importAsyncBatchResults(job: AsyncBatchJobRecord) {
-        val apiKey = repo.secureKeyStore.loadApiKey()
-        if (apiKey.isBlank()) return
-        viewModelScope.launch {
-            _isRefreshingJobs.value = true
-            val cfg = persistedState.value.config
-            runCatching {
-                repo.apiClient.importAsyncBatchJobResults(
-                    apiKey = apiKey,
-                    existingJob = job,
-                    alphaCleanupThreshold = cfg.alphaCleanupThreshold,
-                )
-            }.onSuccess { result ->
-                val savedRecords = if (cfg.autoSaveToGallery) {
-                    result.records.map { rec ->
-                        val savedOuts = rec.outputs.mapIndexed { outIdx, out ->
-                            val uri = HighResImageEngine.saveFileToGallery(
-                                context = repo.appContext,
-                                sourceFile = File(out.filePath),
-                                mimeType = out.mimeType,
-                                displayName = "${rec.title}_${rec.imageSize.wireValue}_${outIdx + 1}",
-                            )
-                            out.copy(savedMediaStoreUri = uri?.toString())
-                        }
-                        rec.copy(outputs = savedOuts)
-                    }
-                } else {
-                    result.records
-                }
-
-                val firstErr = result.errors.firstOrNull()
-                repo.updateStateAndPersist { cur ->
-                    cur.copy(
-                        gallery = savedRecords + cur.gallery,
-                        asyncJobs = cur.asyncJobs.map {
-                            if (it.name == job.name) {
-                                result.job.copy(
-                                    importedToGallery = savedRecords.isNotEmpty(),
-                                    errorMessage = firstErr ?: result.job.errorMessage,
-                                )
-                            } else {
-                                it
-                            }
-                        },
-                    )
-                }
-                when {
-                    savedRecords.isNotEmpty() -> {
-                        showToast("${savedRecords.size}枚を出力へ取込")
-                        _activeTab.value = StudioTab.GALLERY
-                    }
-                    firstErr != null -> showToast(firstErr)
-                    else -> showToast("画像が含まれていませんでした")
-                }
-            }.onFailure { err -> showToast(err.message ?: "取込エラー") }
-            _isRefreshingJobs.value = false
-        }
-    }
-
-    fun cancelAsyncBatch(jobName: String) {
-        val apiKey = repo.secureKeyStore.loadApiKey()
-        if (apiKey.isBlank()) return
-        viewModelScope.launch {
-            _isRefreshingJobs.value = true
-            runCatching { repo.apiClient.cancelAsyncBatchJob(apiKey, jobName) }
-                .onSuccess {
-                    showToast("キャンセル要求済み")
-                    refreshAsyncBatches()
-                }
-                .onFailure { err -> showToast(err.message ?: "キャンセル失敗") }
-            _isRefreshingJobs.value = false
-        }
-    }
-
-    fun deleteAsyncBatch(jobName: String) {
-        val apiKey = repo.secureKeyStore.loadApiKey()
-        if (apiKey.isBlank()) return
-        viewModelScope.launch {
-            _isRefreshingJobs.value = true
-            runCatching { repo.apiClient.deleteAsyncBatchJob(apiKey, jobName) }
-                .onSuccess {
-                    repo.updateState { cur -> cur.copy(asyncJobs = cur.asyncJobs.filterNot { it.name == jobName }) }
-                    showToast("ジョブ削除")
-                }
-                .onFailure { err -> showToast(err.message ?: "削除失敗") }
-            _isRefreshingJobs.value = false
+            try {
+                action(key)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast(e.message ?: "同期エラー")
+            } finally {
+                _isRefreshingJobs.value = false
+                ensureBatchMonitorRunning()
+            }
         }
     }
 
@@ -528,7 +420,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun saveApiKey(rawKey: String) {
         repo.secureKeyStore.saveApiKey(rawKey)
         _apiKeyConfigured.value = repo.secureKeyStore.hasApiKey()
-        _apiVerifyMessage.value = if (_apiKeyConfigured.value) "Hardware Keystore に暗号化保存" else "削除しました"
+        ensureBatchMonitorRunning()
+        _apiVerifyMessage.value = if (_apiKeyConfigured.value) "保存済み" else "削除済み"
     }
 
     fun verifyApiKey(rawKey: String) {
@@ -540,6 +433,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _apiKeyConfigured.value = true
             }
             val result = repo.apiClient.verifyApiKey(keyToCheck)
+            if (result.ok) ensureBatchMonitorRunning()
             _apiVerifyMessage.value = result.message
             _isVerifyingKey.value = false
         }
@@ -559,10 +453,5 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _toastMessage.value = null
             }
         }
-    }
-
-    companion object {
-        fun isJobActive(state: String): Boolean =
-            state == "JOB_STATE_PENDING" || state == "JOB_STATE_RUNNING" || state == "JOB_STATE_UNSPECIFIED"
     }
 }

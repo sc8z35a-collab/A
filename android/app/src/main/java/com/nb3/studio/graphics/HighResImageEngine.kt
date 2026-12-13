@@ -232,14 +232,14 @@ object HighResImageEngine {
                 FileInputStream(sourceFile).use { input ->
                     input.copyTo(out, bufferSize = 65_536)
                 }
-            } ?: return@withContext null
+            } ?: error("出力先を開けません")
 
             val doneValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
             }
-            resolver.update(targetUri, doneValues, null, null)
+            check(resolver.update(targetUri, doneValues, null, null) > 0)
             targetUri
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             resolver.delete(targetUri, null, null)
             null
         }

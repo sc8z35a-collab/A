@@ -3,7 +3,9 @@ package com.nb3.studio.storage
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.nb3.studio.engine.BatchMonitor
 import com.nb3.studio.engine.GeminiApiClient
+import com.nb3.studio.engine.batchState
 import com.nb3.studio.graphics.HighResImageEngine
 import com.nb3.studio.model.BatchItemStatus
 import com.nb3.studio.model.ReferenceAsset
@@ -26,7 +28,7 @@ import java.io.File
 import java.util.UUID
 
 /**
- * Atomic UFS 4.1 repository shared seamlessly between UI ViewModel and WorkManager Foreground Service.
+ * Repository shared by the UI and WorkManager.
  * All 8K outputs, reference photos, and masks live directly on disk so RAM stays minimal and state
  * survives app kill / HyperOS 4 memory pressure.
  */
@@ -56,50 +58,39 @@ class StudioRepository(context: Context) {
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<StudioPersistedState> = _state.asStateFlow()
 
-    private val _isBatchRunning = MutableStateFlow(false)
-    val isBatchRunning: StateFlow<Boolean> = _isBatchRunning.asStateFlow()
+    private val _saveFailed = MutableStateFlow(false)
+    val saveFailed = _saveFailed.asStateFlow()
+
+    val batchMonitor = BatchMonitor(
+        apiClient, { state.value }, ::updateStateAndPersist, canSubmitNextStage = { !saveFailed.value },
+    ) { output, name ->
+        HighResImageEngine.saveFileToGallery(appContext, File(output.filePath), output.mimeType, name)?.toString()
+    }
 
     init {
         ioScope.launch { cleanupOrphanFiles() }
     }
 
-    fun setBatchRunning(running: Boolean) {
-        _isBatchRunning.value = running
-    }
-
     fun updateState(transform: (StudioPersistedState) -> StudioPersistedState) {
-        var snapshot: StudioPersistedState? = null
-        _state.update { current ->
-            transform(current).also { snapshot = it }
-        }
+        _state.update(transform)
         debouncedPersistJob?.cancel()
-        snapshot?.let { persistAsync(it) }
+        ioScope.launch { persistNow() }
     }
 
-    /**
-     * Coalesces rapid typing updates (e.g. Japanese IME composition) into a single atomic UFS 4.1 write
-     * after 400ms of inactivity, eliminating >95% unnecessary disk writes & CPU wakeups while typing.
-     */
     fun updateStateDebounced(transform: (StudioPersistedState) -> StudioPersistedState) {
-        var snapshot: StudioPersistedState? = null
-        _state.update { current ->
-            transform(current).also { snapshot = it }
-        }
+        _state.update(transform)
         debouncedPersistJob?.cancel()
         debouncedPersistJob = ioScope.launch {
             kotlinx.coroutines.delay(400L)
-            snapshot?.let { persistNow(it) }
+            persistNow()
         }
     }
 
     suspend fun updateStateAndPersist(transform: (StudioPersistedState) -> StudioPersistedState): StudioPersistedState {
-        lateinit var updated: StudioPersistedState
-        _state.update { current ->
-            transform(current).also { updated = it }
-        }
+        _state.update(transform)
         debouncedPersistJob?.cancel()
-        persistNow(updated)
-        return updated
+        persistNow()
+        return _state.value
     }
 
     private fun loadInitialState(): StudioPersistedState {
@@ -119,6 +110,7 @@ class StudioRepository(context: Context) {
             val existingMask = loaded.activeMask?.takeIf { File(it.maskFilePath).exists() }
             loaded.copy(
                 queue = normalizedQueue,
+                asyncJobs = loaded.asyncJobs.map { it.copy(state = batchState(it.state)) },
                 references = existingRefs,
                 activeMask = existingMask,
             )
@@ -143,7 +135,7 @@ class StudioRepository(context: Context) {
             val cutoffMs = System.currentTimeMillis() - 10 * 60_000L
             listOf(refsDir, masksDir, outputsDir).forEach { dir ->
                 dir.listFiles()?.forEach { f ->
-                    if (f.isFile && (f.name.startsWith(".req_") || (f.absolutePath !in livePaths && f.lastModified() < cutoffMs))) {
+                    if (f.isFile && f.absolutePath !in livePaths && f.lastModified() < cutoffMs) {
                         runCatching { f.delete() }
                     }
                 }
@@ -151,21 +143,17 @@ class StudioRepository(context: Context) {
         }
     }
 
-    private fun persistAsync(snapshot: StudioPersistedState) {
-        ioScope.launch { persistNow(snapshot) }
-    }
-
-    private suspend fun persistNow(snapshot: StudioPersistedState) = withContext(Dispatchers.IO) {
+    private suspend fun persistNow() = withContext(Dispatchers.IO) {
         writeMutex.withLock {
-            runCatching {
-                stateDir.mkdirs()
+            // Read the latest state inside the lock. A delayed draft write must never
+            // overwrite a more recent submission, download or manual sync.
+            _saveFailed.value = runCatching {
                 val tmp = File(stateDir, "studio_state.json.tmp")
-                tmp.writeText(json.encodeToString(snapshot), Charsets.UTF_8)
-                if (!tmp.renameTo(stateFile)) {
-                    stateFile.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
-                    tmp.delete()
-                }
-            }
+                tmp.writeText(json.encodeToString(_state.value), Charsets.UTF_8)
+                check(tmp.renameTo(stateFile))
+            }.onFailure {
+                android.util.Log.e("StudioRepository", "State write failed", it)
+            }.isFailure
         }
     }
 

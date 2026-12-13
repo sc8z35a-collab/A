@@ -7,56 +7,108 @@ import type {
   StudioConfig,
 } from '../types';
 import { generateId, measureImageDimensions } from '../utils/imageUtils';
-import { buildAsyncBatchEntry, buildBatchJsonlString } from './requestBuilder';
+import { buildAsyncBatchEntry, buildBatchJsonlString, resolveEffectiveItemConfig } from './requestBuilder';
 
 const BASE_URL = 'https://generativelanguage.googleapis.com';
 const INLINE_SAFE_LIMIT_BYTES = 18 * 1024 * 1024; // 18MB threshold below 20MB inline limit
 
-function normalizeBatchRecord(raw: Record<string, unknown>, fallbackModel = ''): AsyncBatchJobRecord {
-  const metadata = (raw.metadata as Record<string, unknown> | undefined) ?? raw;
-  const dest = (raw.dest ?? metadata.output ?? (raw.response as Record<string, unknown> | undefined)) as
-    | Record<string, unknown>
-    | undefined;
-  const errorObj = raw.error as Record<string, unknown> | undefined;
+type JsonObject = Record<string, unknown>;
 
-  const state = String(
-    metadata.state ?? raw.state ?? (raw.done ? 'JOB_STATE_SUCCEEDED' : 'JOB_STATE_PENDING'),
-  );
+function object(value: unknown): JsonObject {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : {};
+}
 
-  const destFileName =
-    typeof dest?.responsesFile === 'string'
-      ? dest.responsesFile
-      : typeof dest?.fileName === 'string'
-        ? dest.fileName
-        : typeof dest?.file_name === 'string'
-          ? dest.file_name
-          : undefined;
+export function batchState(state: string): string {
+  return state.replace(/^BATCH_STATE_/, 'JOB_STATE_');
+}
 
-  const hasInlinedResponses = Boolean(
-    dest?.inlinedResponses ||
-      dest?.inlined_responses ||
-      (raw.response as Record<string, unknown> | undefined)?.inlinedResponses,
-  );
+export function isActive(job: AsyncBatchJobRecord): boolean {
+  return ['JOB_STATE_PENDING', 'JOB_STATE_RUNNING', 'JOB_STATE_UNSPECIFIED'].includes(batchState(job.state));
+}
 
-  const batchStats = metadata.batchStats as Record<string, unknown> | undefined;
-  const requestCount =
-    typeof batchStats?.requestCount === 'string' || typeof batchStats?.requestCount === 'number'
-      ? Number(batchStats.requestCount)
-      : undefined;
+export function needsCheck(job: AsyncBatchJobRecord): boolean {
+  return !!job.name && !job.importedToGallery && !job.manualRetry &&
+    (isActive(job) || batchState(job.state) === 'JOB_STATE_SUCCEEDED');
+}
 
+function batchOutput(raw: JsonObject) {
+  const outputs = [raw.response, object(raw.response).output, object(raw.metadata).output, raw.output, raw.dest];
+  let file: string | undefined;
+  let inline: unknown[] = [];
+  for (const value of outputs) {
+    const out = object(value);
+    const name = out.responsesFile ?? out.responses_file ?? out.fileName ?? out.file_name;
+    if (!file && typeof name === 'string' && name) file = name;
+    const wrapper = out.inlinedResponses ?? out.inlined_responses;
+    const list = Array.isArray(wrapper) ? wrapper : object(wrapper).inlinedResponses ?? object(wrapper).inlined_responses;
+    if (!inline.length && Array.isArray(list)) inline = list;
+  }
+  return { file, inline };
+}
+
+export function normalizeBatchRecord(raw: JsonObject, fallbackModel = ''): AsyncBatchJobRecord {
+  if (typeof raw.name !== 'string' || !raw.name.trim()) throw new Error('ジョブIDなし。再送前に同期してください');
+  const meta = object(raw.metadata ?? raw);
+  const error = raw.error ?? meta.error;
+  const { file, inline } = batchOutput(raw);
+  let state = batchState(String(meta.state ?? raw.state ?? 'JOB_STATE_PENDING'));
+  if (!['JOB_STATE_CANCELLED', 'JOB_STATE_EXPIRED', 'JOB_STATE_FAILED'].includes(state)) {
+    if (error) state = 'JOB_STATE_FAILED';
+    else if (raw.done) state = 'JOB_STATE_SUCCEEDED';
+  }
+  const stats = object(meta.batchStats ?? meta.batch_stats);
   return {
-    name: String(raw.name ?? ''),
-    displayName: String(metadata.displayName ?? metadata.display_name ?? raw.name ?? 'Batch Job'),
-    model: String(metadata.model ?? fallbackModel).replace(/^models\//, ''),
+    name: raw.name,
+    displayName: String(meta.displayName ?? meta.display_name ?? raw.name),
+    model: String(meta.model ?? fallbackModel).replace(/^models\//, ''),
     state,
-    createTime: typeof metadata.createTime === 'string' ? metadata.createTime : undefined,
-    updateTime: typeof metadata.updateTime === 'string' ? metadata.updateTime : undefined,
-    endTime: typeof metadata.endTime === 'string' ? metadata.endTime : undefined,
-    requestCount,
-    destFileName,
-    hasInlinedResponses,
-    errorMessage: errorObj ? String(errorObj.message ?? JSON.stringify(errorObj)) : undefined,
+    createTime: typeof meta.createTime === 'string' ? meta.createTime : undefined,
+    updateTime: typeof meta.updateTime === 'string' ? meta.updateTime : undefined,
+    endTime: typeof meta.endTime === 'string' ? meta.endTime : undefined,
+    requestCount: stats.requestCount != null ? Number(stats.requestCount) : undefined,
+    failedCount: stats.failedRequestCount != null ? Number(stats.failedRequestCount) : undefined,
+    destFileName: file,
+    hasInlinedResponses: inline.length > 0,
+    errorMessage: error ? String(object(error).message ?? object(error).status ?? '処理失敗') : undefined,
   };
+}
+
+export function mergeBatchJob(local: AsyncBatchJobRecord, remote: AsyncBatchJobRecord): AsyncBatchJobRecord {
+  if (local.name !== remote.name) throw new Error('ジョブIDが一致しません');
+  if (local.importedToGallery || (local.state === 'JOB_STATE_SUCCEEDED' && isActive(remote))) return local;
+  const manualRetry = local.manualRetry && (isActive(remote) || remote.state === 'JOB_STATE_SUCCEEDED');
+  return {
+    ...local, ...remote, manualRetry,
+    displayName: remote.displayName === remote.name ? local.displayName : remote.displayName,
+    model: remote.model || local.model,
+    requestCount: remote.requestCount ?? local.requestCount,
+    failedCount: remote.failedCount ?? local.failedCount,
+    destFileName: remote.destFileName ?? local.destFileName,
+    createTime: remote.createTime ?? local.createTime,
+    errorMessage: remote.errorMessage ?? (manualRetry ? local.errorMessage : undefined),
+  };
+}
+
+// The latest list page is not a complete inventory. Keep locally submitted jobs and import flags.
+export function mergeBatchList(local: AsyncBatchJobRecord[], remote: AsyncBatchJobRecord[]): AsyncBatchJobRecord[] {
+  const saved = new Map(local.map(job => [job.name, job]));
+  const merged = new Map<string, AsyncBatchJobRecord>();
+  for (const job of remote) {
+    const old = saved.get(job.name);
+    merged.set(job.name, old ? mergeBatchJob(old, job) : { ...job, manualRetry: job.state === 'JOB_STATE_SUCCEEDED' });
+  }
+  for (const job of local) if (!merged.has(job.name)) merged.set(job.name, job);
+  return [...merged.values()];
+}
+
+export class MissingBatchOutputError extends Error {}
+
+export class BatchReadError extends Error {
+  retryable: boolean;
+  constructor(message: string, status: number) {
+    super(message);
+    this.retryable = status === 408 || status === 429 || status >= 500;
+  }
 }
 
 /**
@@ -129,10 +181,12 @@ export async function submitAsyncBatchJob(
   transportMode: 'auto' | 'inline' | 'file' = 'auto',
 ): Promise<AsyncBatchJobRecord> {
   const key = apiKey.trim();
-  if (!key) throw new Error('Gemini Studio APIキーを入力してください。');
+  if (!key) throw new Error('APIキーを入力してください');
   if (items.length === 0) throw new Error('バッチキューに最低1件のアイテムが必要です。');
 
-  const safeDisplayName = displayName.trim() || `nb3-batch-${new Date().toISOString().slice(0, 16)}`;
+  const safeDisplayName = displayName.trim() || new Date().toLocaleString('ja-JP', {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
   const jsonl = buildBatchJsonlString(config, items, allReferences);
   const byteSize = new Blob([jsonl]).size;
 
@@ -173,11 +227,16 @@ export async function submitAsyncBatchJob(
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     const msg = (data.error as { message?: string } | undefined)?.message || `HTTP ${res.status}`;
-    throw new Error(`Async Batch API送信エラー: ${msg}`);
+    throw new Error(`送信エラー: ${msg}`);
   }
 
   const record = normalizeBatchRecord(data, modelId);
-  record.requestCount = record.requestCount ?? items.length;
+  record.requestCount ??= items.length;
+  if (record.displayName === record.name) record.displayName = safeDisplayName;
+  record.settings = items.map((item, i) => {
+    const { imageSize, taskMode, background, aspectRatio } = resolveEffectiveItemConfig(config, item, allReferences, i);
+    return { imageSize, taskMode, background, aspectRatio };
+  });
   return record;
 }
 
@@ -185,17 +244,24 @@ export async function listAsyncBatchJobs(apiKey: string): Promise<AsyncBatchJobR
   const key = apiKey.trim();
   if (!key) throw new Error('APIキーが必要です。');
 
-  const res = await fetch(`${BASE_URL}/v1beta/batches?pageSize=25`, {
-    headers: { 'x-goog-api-key': key },
-  });
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) {
-    const msg = (data.error as { message?: string } | undefined)?.message || `HTTP ${res.status}`;
-    throw new Error(`バッチ一覧の取得に失敗: ${msg}`);
-  }
-
-  const operations = (data.operations ?? data.batches ?? []) as Array<Record<string, unknown>>;
-  return operations.map((op) => normalizeBatchRecord(op));
+  const jobs: AsyncBatchJobRecord[] = [];
+  const tokens = new Set<string>();
+  let token = '';
+  do {
+    const page = token ? `&pageToken=${encodeURIComponent(token)}` : '';
+    const res = await fetch(`${BASE_URL}/v1beta/batches?pageSize=25${page}`, {
+      headers: { 'x-goog-api-key': key },
+      signal: AbortSignal.timeout(120_000),
+    });
+    const data = await res.json() as JsonObject;
+    if (!res.ok) throw new Error(`同期エラー: ${object(data.error).message ?? res.status}`);
+    const operations = (data.operations ?? data.batches ?? []) as JsonObject[];
+    for (const op of operations) jobs.push(normalizeBatchRecord(op));
+    token = String(data.nextPageToken ?? '');
+    if (tokens.has(token)) break;
+    tokens.add(token);
+  } while (token);
+  return jobs;
 }
 
 export async function getAsyncBatchJobRaw(
@@ -204,13 +270,15 @@ export async function getAsyncBatchJobRaw(
 ): Promise<{ record: AsyncBatchJobRecord; raw: Record<string, unknown> }> {
   const key = apiKey.trim();
   const cleanName = jobName.replace(/^\//, '');
+  if (!key) throw new Error('APIキーを入力してください');
   const res = await fetch(`${BASE_URL}/v1beta/${cleanName}`, {
+    signal: AbortSignal.timeout(360_000),
     headers: { 'x-goog-api-key': key },
   });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     const msg = (data.error as { message?: string } | undefined)?.message || `HTTP ${res.status}`;
-    throw new Error(`ジョブ状態取得エラー: ${msg}`);
+    throw new BatchReadError(`状態確認エラー: ${msg}`, res.status);
   }
   return { record: normalizeBatchRecord(data), raw: data };
 }
@@ -255,14 +323,17 @@ async function decodeGenerateContentCandidateToRecord(
   const textChunks: string[] = [];
 
   for (const part of parts) {
+    if (part.thought === true) continue;
     if (typeof part.text === 'string' && part.text.trim()) {
       textChunks.push(part.text.trim());
     }
     const inlineData = (part.inlineData ?? part.inline_data) as Record<string, unknown> | undefined;
     if (inlineData && typeof inlineData.data === 'string' && inlineData.data.length > 0) {
       const mimeType = String(inlineData.mimeType ?? inlineData.mime_type ?? 'image/png');
+      if (!mimeType.startsWith('image/')) continue;
       const dataUrl = `data:${mimeType};base64,${inlineData.data}`;
       const dims = await measureImageDimensions(dataUrl);
+      if (!dims.width || !dims.height) continue;
       outputs.push({
         id: generateId('out'),
         mimeType,
@@ -277,16 +348,19 @@ async function decodeGenerateContentCandidateToRecord(
 
   if (outputs.length === 0) return null;
 
+  const settings = job.settings?.[Number(entryKey.split('-')[0]) - 1] ?? job.settings?.[0];
+  const pixels = outputs[0].width * outputs[0].height;
+  const inferredSize = pixels > 32_000_000 ? '8K' : pixels > 8_000_000 ? '4K' : pixels > 2_000_000 ? '2K' : '1K';
   return {
-    id: generateId('gal'),
+    id: `batch:${job.name}:${entryKey}`,
     createdAt: new Date().toISOString(),
-    title: `${job.displayName} — ${entryKey}`,
-    prompt: textChunks[0] || `Batch API Result (${entryKey})`,
+    title: `${job.displayName} · ${entryKey.replace(/^(\d+)-.*/, '$1')}`,
+    prompt: '',
     model: job.model || 'gemini-nano-banana-3',
-    taskMode: 'generate',
-    imageSize: '4K',
-    aspectRatio: 'auto',
-    background: 'auto',
+    taskMode: settings?.taskMode ?? 'generate',
+    imageSize: settings?.imageSize ?? inferredSize,
+    aspectRatio: settings?.aspectRatio ?? 'auto',
+    background: settings?.background ?? 'auto',
     outputs,
     textOutput: textChunks.join('\n'),
     thoughtSummary: '',
@@ -299,89 +373,78 @@ async function decodeGenerateContentCandidateToRecord(
   };
 }
 
-/**
- * Retrieves completed results from an Async Batch API job (inline responses OR result JSONL file)
- * and decodes them into Studio Gallery records.
- */
+/** Parse large JSONL downloads incrementally, keeping only one line of raw text at a time. */
+async function* readLines(response: Response) {
+  if (!response.body) return;
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const lines = (buffer + value).split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) if (line.trim()) yield line;
+    }
+    if (buffer.trim()) yield buffer;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function importAsyncBatchJobResults(
   apiKey: string,
-  jobName: string,
-): Promise<{ job: AsyncBatchJobRecord; records: GalleryRecord[]; errors: string[] }> {
-  const { record, raw } = await getAsyncBatchJobRaw(apiKey, jobName);
+  record: AsyncBatchJobRecord,
+  raw: JsonObject,
+): Promise<{ records: GalleryRecord[]; errors: string[] }> {
+  if (record.state !== 'JOB_STATE_SUCCEEDED') throw new Error('未完了');
   const records: GalleryRecord[] = [];
   const errors: string[] = [];
-
-  if (record.state !== 'JOB_STATE_SUCCEEDED') {
-    throw new Error(`ジョブはまだ完了していません（現在状態: ${record.state}）。`);
-  }
-
-  // Case 1: Inlined responses
-  const responseContainer = (raw.response ?? raw.dest ?? {}) as Record<string, unknown>;
-  const inlinedWrapper = (responseContainer.inlinedResponses ?? responseContainer.inlined_responses) as
-    | Record<string, unknown>
-    | Array<Record<string, unknown>>
-    | undefined;
-
-  const inlinedList: Array<Record<string, unknown>> = Array.isArray(inlinedWrapper)
-    ? inlinedWrapper
-    : Array.isArray(inlinedWrapper?.inlinedResponses)
-      ? (inlinedWrapper.inlinedResponses as Array<Record<string, unknown>>)
-      : [];
-
-  if (inlinedList.length > 0) {
-    for (let i = 0; i < inlinedList.length; i++) {
-      const item = inlinedList[i];
-      const key = String((item.metadata as Record<string, unknown> | undefined)?.key ?? `item-${i + 1}`);
-      if (item.error) {
-        errors.push(`${key}: ${JSON.stringify(item.error)}`);
-        continue;
-      }
-      if (item.response && typeof item.response === 'object') {
-        const gal = await decodeGenerateContentCandidateToRecord(
-          key,
-          item.response as Record<string, unknown>,
-          record,
-        );
-        if (gal) records.push(gal);
-      }
+  const readEntry = async (value: unknown, index: number) => {
+    const item = object(value);
+    const key = String(item.key ?? object(item.metadata).key ?? `item-${index}`);
+    const error = object(item.error);
+    if (item.error || item.message) {
+      errors.push(`${key}: ${error.message ?? error.status ?? item.message ?? '処理失敗'}`);
+      return;
     }
-    return { job: record, records, errors };
-  }
+    const response = object(item.response ?? item);
+    const gallery = await decodeGenerateContentCandidateToRecord(key, response, record);
+    if (gallery) {
+      records.push(gallery);
+    } else {
+      const first = Array.isArray(response.candidates) ? object(response.candidates[0]) : {};
+      const reason = object(response.promptFeedback).blockReason ?? first.finishMessage ?? first.finishReason;
+      errors.push(`${key}: 画像なし${reason ? ` (${reason})` : ''}`);
+    }
+  };
 
-  // Case 2: JSONL output file
-  if (record.destFileName) {
-    const cleanFile = record.destFileName.replace(/^\//, '');
-    const dlRes = await fetch(`${BASE_URL}/download/v1beta/${cleanFile}:download?alt=media`, {
+  const { inline } = batchOutput(raw);
+  if (inline.length > 0) {
+    for (const [i, item] of inline.entries()) await readEntry(item, i + 1);
+  } else if (record.destFileName) {
+    const file = record.destFileName.replace(/^\/?(files\/)?/, '');
+    const dl = await fetch(`${BASE_URL}/download/v1beta/files/${file}:download?alt=media`, {
       headers: { 'x-goog-api-key': apiKey.trim() },
+      signal: AbortSignal.timeout(480_000),
     });
-    if (!dlRes.ok) {
-      throw new Error(`結果JSONLファイルのダウンロードに失敗しました (${dlRes.status})`);
-    }
-    const text = await dlRes.text();
-    const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
-
-    for (let i = 0; i < lines.length; i++) {
+    if (!dl.ok) throw new BatchReadError(`結果取得エラー (${dl.status})`, dl.status);
+    let index = 0;
+    for await (const line of readLines(dl)) {
+      index++;
       try {
-        const parsed = JSON.parse(lines[i]) as Record<string, unknown>;
-        const key = String(parsed.key ?? `line-${i + 1}`);
-        if (parsed.error) {
-          errors.push(`${key}: ${JSON.stringify(parsed.error)}`);
-          continue;
-        }
-        if (parsed.response && typeof parsed.response === 'object') {
-          const gal = await decodeGenerateContentCandidateToRecord(
-            key,
-            parsed.response as Record<string, unknown>,
-            record,
-          );
-          if (gal) records.push(gal);
-        }
-      } catch (e) {
-        errors.push(`Line ${i + 1} parse error: ${String(e)}`);
+        await readEntry(JSON.parse(line), index);
+      } catch {
+        errors.push(`#${index}: 結果を読み取れません`);
       }
     }
-    return { job: record, records, errors };
+  } else if (!record.failedCount) {
+    throw new MissingBatchOutputError('結果が見つかりません');
   }
-
-  throw new Error('完了ジョブから結果データが見つかりませんでした。');
+  const missing = (record.requestCount ?? 0) - records.length - errors.length;
+  if (missing > 0 || (record.failedCount ?? 0) > errors.length) {
+    errors.push(`${Math.max(missing, record.failedCount ?? 0)}件の結果なし`);
+  }
+  if (!records.length && !errors.length) errors.push('画像なし');
+  return { records, errors };
 }

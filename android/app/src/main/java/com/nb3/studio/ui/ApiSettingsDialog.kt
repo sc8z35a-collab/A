@@ -93,7 +93,7 @@ fun ApiSettingsDialog(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(Icons.Rounded.Key, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                        Text("Gemini Batch API", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("APIキー", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "閉じる", tint = palette.textSecondary, modifier = Modifier.size(17.dp))
@@ -152,7 +152,7 @@ fun ApiSettingsDialog(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         modifier = Modifier.height(36.dp),
                     ) {
-                        Text("暗号化保存", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("保存", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
 
                     MinimalChip(
@@ -202,7 +202,7 @@ fun ApiSettingsDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                        Text("HyperOS バッテリー制限設定", color = palette.textPrimary, fontSize = 12.sp)
+                        Text("バッテリー設定", color = palette.textPrimary, fontSize = 12.sp)
                     }
                 }
 

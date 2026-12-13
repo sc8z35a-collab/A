@@ -247,6 +247,11 @@ export interface AsyncBatchJobRecord {
   hasInlinedResponses?: boolean;
   errorMessage?: string;
   importedToGallery?: boolean;
+  manualRetry?: boolean;
+  missingOutputChecks?: number;
+  importedCount?: number;
+  failedCount?: number;
+  settings?: Pick<StudioConfig, 'imageSize' | 'taskMode' | 'aspectRatio' | 'background'>[];
 }
 
 export interface ValidationIssue {

@@ -125,7 +125,7 @@ object RequestBuilder {
             }
             TaskMode.UPSCALE -> {
                 aspectRatio = AspectRatioOption.AUTO
-                if (imageSize == ImageSizeOption.S512) {
+                if (imageSize == ImageSizeOption.S512 || imageSize == ImageSizeOption.S1K) {
                     imageSize = ImageSizeOption.S2K
                 }
             }
@@ -155,28 +155,16 @@ object RequestBuilder {
         )
     }
 
-    /**
-     * Plans minimal <=4x Nano Banana 3 upscale stages for chained Official Async Batch execution
-     * (e.g. 1920x1080 -> [2K Batch, 8K Batch], 2752x1536 -> [8K Batch]).
-     */
+    // Direct 8K needs a 2K-tier input. 2K and 4K accept smaller inputs directly.
     fun resolveUpscaleStages(effective: EffectiveItemConfig): List<ImageSizeOption> {
-        if (effective.taskMode != TaskMode.UPSCALE) return listOf(effective.imageSize)
-        val measured = effective.resolvedReferences.filter { it.width > 0 && it.height > 0 }
-        if (measured.isEmpty()) return listOf(effective.imageSize)
-
-        val smallestPixels = measured.minOf { it.width.toLong() * it.height.toLong() }
-        return when (effective.imageSize) {
-            ImageSizeOption.S8K -> when {
-                smallestPixels >= 3_800_000L -> listOf(ImageSizeOption.S8K)
-                smallestPixels >= 240_000L -> listOf(ImageSizeOption.S2K, ImageSizeOption.S8K)
-                else -> listOf(ImageSizeOption.S1K, ImageSizeOption.S4K, ImageSizeOption.S8K)
+        if (effective.taskMode == TaskMode.UPSCALE && effective.imageSize == ImageSizeOption.S8K) {
+            val needsIntermediate = effective.resolvedReferences.any { ref ->
+                ref.width > 0 && ref.height > 0 && maxOf(ref.width, ref.height) < 4096 &&
+                    ((ref.width + 31) / 32) * ((ref.height + 31) / 32) <= 2048
             }
-            ImageSizeOption.S4K -> when {
-                smallestPixels >= 900_000L -> listOf(ImageSizeOption.S4K)
-                else -> listOf(ImageSizeOption.S1K, ImageSizeOption.S4K)
-            }
-            else -> listOf(effective.imageSize)
+            if (needsIntermediate) return listOf(ImageSizeOption.S2K, ImageSizeOption.S8K)
         }
+        return listOf(effective.imageSize)
     }
 
     fun validateBatchItem(

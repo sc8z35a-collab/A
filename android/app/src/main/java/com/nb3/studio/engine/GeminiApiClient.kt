@@ -1,6 +1,6 @@
 package com.nb3.studio.engine
 
-import android.util.Base64
+import java.util.Base64
 import com.nb3.studio.graphics.HighResImageEngine
 import com.nb3.studio.model.AspectRatioOption
 import com.nb3.studio.model.AsyncBatchJobRecord
@@ -12,13 +12,13 @@ import com.nb3.studio.model.ImageSizeOption
 import com.nb3.studio.model.ReferenceAsset
 import com.nb3.studio.model.StudioConfig
 import com.nb3.studio.model.TaskMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -45,7 +45,6 @@ data class ApiKeyCheckResult(
 )
 
 data class BatchImportResult(
-    val job: AsyncBatchJobRecord,
     val records: List<GalleryRecord>,
     val errors: List<String>,
 )
@@ -56,30 +55,18 @@ class GeminiRequestException(
     val retryable: Boolean = false,
 ) : Exception(message)
 
-/**
- * Pure Official Gemini Async Batch API (`models/{model}:batchGenerateContent`) client.
- * Optimized for POCO F7 / UFS 4.1:
- * - HTTP/2 with 30s keep-alive pings and compact connection pooling
- * - Disk-streamed JSONL/inline request uploads (eliminates large heap spikes)
- * - Streaming line-by-line JSONL result downloads (decodes 500MB+ 8K batches with <30MB heap)
- * - Automatic thermal-bounded alpha fringe cleanup & RGB zeroing on transparent PNG outputs
- */
-class GeminiApiClient(private val outputDir: File) {
-
-    private val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
-
+class GeminiApiClient(
+    private val outputDir: File,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(ConnectionPool(4, 3, TimeUnit.MINUTES))
-        .pingInterval(30, TimeUnit.SECONDS)
         .connectTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(240, TimeUnit.SECONDS)
         .readTimeout(360, TimeUnit.SECONDS)
         .callTimeout(480, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+        .build(),
+    private val measureDimensions: (File) -> Pair<Int, Int> = { HighResImageEngine.measureDimensions(it) },
+) {
+    private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun verifyApiKey(apiKey: String): ApiKeyCheckResult = withContext(Dispatchers.IO) {
         val trimmed = apiKey.trim()
@@ -116,11 +103,7 @@ class GeminiApiClient(private val outputDir: File) {
                         it.contains("nano-banana", ignoreCase = true) || it.contains("image", ignoreCase = true)
                     }
                     val hasNb3 = models.any { it == "gemini-nano-banana-3" }
-                    val msg = if (hasNb3) {
-                        "接続OK · Nano Banana 3 (8K Batch) 利用可能"
-                    } else {
-                        "接続OK (${models.size}モデル検出 · 8K/NB3はPaid Tier推奨)"
-                    }
+                    val msg = if (hasNb3) "接続済み" else "接続済み。NB3 は一覧にありません"
                     ApiKeyCheckResult(true, msg, hasNb3, imageModels)
                 }
         }.getOrElse { err ->
@@ -140,7 +123,6 @@ class GeminiApiClient(private val outputDir: File) {
         config: StudioConfig,
         items: List<BatchQueueItem>,
         allReferences: List<ReferenceAsset>,
-        chainedTargetSize: ImageSizeOption? = null,
         stageLabel: String? = null,
     ): AsyncBatchJobRecord = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
@@ -149,7 +131,7 @@ class GeminiApiClient(private val outputDir: File) {
 
         // Check first item for auto multi-stage upscale planning (e.g. 1920x1080 -> 2K Batch -> 8K Batch)
         val firstEff = RequestBuilder.resolveEffectiveItemConfig(config, items.first(), allReferences, 0)
-        val stages = if (chainedTargetSize == null) RequestBuilder.resolveUpscaleStages(firstEff) else listOf(firstEff.imageSize)
+        val stages = if (stageLabel == null) RequestBuilder.resolveUpscaleStages(firstEff) else listOf(firstEff.imageSize)
         val effectiveConfig: StudioConfig
         val nextChainedTarget: ImageSizeOption?
         val effectiveStageLabel: String?
@@ -161,13 +143,13 @@ class GeminiApiClient(private val outputDir: File) {
             effectiveStageLabel = "${firstStageSize.wireValue}→${stages.last().wireValue} (1/2)"
         } else {
             effectiveConfig = config
-            nextChainedTarget = chainedTargetSize
+            nextChainedTarget = null
             effectiveStageLabel = stageLabel
         }
 
         val safeName = displayName.trim().ifEmpty {
-            val tag = effectiveStageLabel?.let { " [$it]" } ?: ""
-            "NB3-${effectiveConfig.imageSize.wireValue}$tag-${System.currentTimeMillis() % 100_000}"
+            val time = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("MM/dd HH:mm:ss"))
+            "$time · ${firstEff.imageSize.wireValue}"
         }
 
         outputDir.mkdirs()
@@ -203,7 +185,10 @@ class GeminiApiClient(private val outputDir: File) {
                 }
             }
 
-            val inputConfig = if (totalJsonlBytes > INLINE_SAFE_LIMIT_BYTES) {
+            // A tiny text input can produce hundreds of MB of inline images in the status GET.
+            val useFile = totalJsonlBytes > INLINE_SAFE_LIMIT_BYTES || items.size > 4 ||
+                (effectiveConfig.imageSize == ImageSizeOption.S8K && (items.size > 1 || allReferences.size > 1))
+            val inputConfig = if (useFile) {
                 val uploadedFileName = uploadJsonlFileViaFilesApi(key, tempJsonlFile, safeName)
                 buildJsonObject { put("file_name", uploadedFileName) }
             } else {
@@ -242,19 +227,22 @@ class GeminiApiClient(private val outputDir: File) {
                 .header("Content-Type", "application/json")
                 .build()
 
-            httpClient.newCall(req).execute().use { res ->
+            // Batch creation is not idempotent. Never replay a POST after losing the response.
+            httpClient.newBuilder().retryOnConnectionFailure(false).build().newCall(req).execute().use { res ->
                 val text = res.body.string()
                 if (!res.isSuccessful) {
                     throw GeminiRequestException(
-                        message = "Batch送信エラー: ${extractErrorMessage(text) ?: "HTTP ${res.code}"}",
+                        message = "送信エラー: ${extractErrorMessage(text) ?: "HTTP ${res.code}"}",
                         statusCode = res.code,
                         retryable = res.code == 429 || res.code in 500..504,
                     )
                 }
                 val data = json.parseToJsonElement(text).jsonObject
                 val baseRefPath = firstEff.resolvedReferences.firstOrNull()?.filePath
-                normalizeBatchRecord(data, modelId).copy(
-                    requestCount = normalizeBatchRecord(data, modelId).requestCount ?: items.size,
+                val submitted = parseBatch(data, modelId).job
+                submitted.copy(
+                    requestCount = submitted.requestCount ?: items.size,
+                    displayName = if (submitted.displayName == submitted.name) safeName else submitted.displayName,
                     taskMode = firstEff.taskMode,
                     imageSize = effectiveConfig.imageSize,
                     aspectRatio = firstEff.aspectRatio,
@@ -267,7 +255,7 @@ class GeminiApiClient(private val outputDir: File) {
         } catch (e: GeminiRequestException) {
             throw e
         } catch (e: IOException) {
-            throw GeminiRequestException("通信エラー: ${e.message ?: "Network error"}", retryable = true)
+            throw GeminiRequestException("送信状況不明。再送前に同期してください")
         } finally {
             runCatching { tempJsonlFile.delete() }
             runCatching { tempBodyFile.delete() }
@@ -320,26 +308,33 @@ class GeminiApiClient(private val outputDir: File) {
     suspend fun listAsyncBatchJobs(apiKey: String): List<AsyncBatchJobRecord> = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
         if (key.isEmpty()) throw GeminiRequestException("APIキーが必要です", 401)
-        val req = Request.Builder()
-            .url("$BASE_URL/v1beta/batches?pageSize=25")
-            .get()
-            .header("x-goog-api-key", key)
-            .build()
-        httpClient.newCall(req).execute().use { res ->
-            val text = res.body.string()
-            if (!res.isSuccessful) {
-                throw GeminiRequestException("バッチ一覧取得エラー: ${extractErrorMessage(text) ?: "HTTP ${res.code}"}", res.code)
+        val jobs = mutableListOf<AsyncBatchJobRecord>()
+        val tokens = mutableSetOf<String>()
+        var token = ""
+        do {
+            val page = if (token.isEmpty()) "" else "&pageToken=${URLEncoder.encode(token, "UTF-8")}"
+            val req = Request.Builder()
+                .url("$BASE_URL/v1beta/batches?pageSize=25$page")
+                .header("x-goog-api-key", key)
+                .build()
+            token = httpClient.newCall(req).execute().use { res ->
+                val text = res.body.string()
+                if (!res.isSuccessful) {
+                    throw GeminiRequestException("同期エラー: ${extractErrorMessage(text) ?: "HTTP ${res.code}"}", res.code)
+                }
+                val data = json.parseToJsonElement(text).jsonObject
+                val ops = (data["operations"] ?: data["batches"]) as? JsonArray
+                ops.orEmpty().forEach { jobs.add(parseBatch(it.jsonObject).job) }
+                data.string("nextPageToken").orEmpty()
             }
-            val data = json.parseToJsonElement(text).jsonObject
-            val ops = (data["operations"] as? JsonArray) ?: (data["batches"] as? JsonArray) ?: JsonArray(emptyList())
-            ops.mapNotNull { elem -> (elem as? JsonObject)?.let { normalizeBatchRecord(it) } }
-        }
+        } while (token.isNotBlank() && tokens.add(token))
+        jobs
     }
 
-    suspend fun getAsyncBatchJobStatus(
+    suspend fun getBatchSnapshot(
         apiKey: String,
         existing: AsyncBatchJobRecord,
-    ): AsyncBatchJobRecord = withContext(Dispatchers.IO) {
+    ): BatchSnapshot = withContext(Dispatchers.IO) {
         val clean = existing.name.removePrefix("/")
         val req = Request.Builder()
             .url("$BASE_URL/v1beta/$clean")
@@ -352,7 +347,8 @@ class GeminiApiClient(private val outputDir: File) {
                 throw GeminiRequestException("状態確認エラー: ${extractErrorMessage(text) ?: "HTTP ${res.code}"}", res.code)
             }
             val raw = json.parseToJsonElement(text).jsonObject
-            mergeLocalJobMeta(normalizeBatchRecord(raw, existing.model), existing)
+            val snapshot = parseBatch(raw, existing.model)
+            snapshot.copy(job = snapshot.job.withLocalData(existing))
         }
     }
 
@@ -384,108 +380,74 @@ class GeminiApiClient(private val outputDir: File) {
         }
     }
 
-    /**
-     * Streams and decodes completed results from an Official Async Batch job (inline OR JSONL file)
-     * directly onto UFS 4.1 with zero full-file string buffering.
-     */
     suspend fun importAsyncBatchJobResults(
         apiKey: String,
-        existingJob: AsyncBatchJobRecord,
+        snapshot: BatchSnapshot,
         alphaCleanupThreshold: Int = 16,
     ): BatchImportResult = withContext(Dispatchers.IO) {
-        val key = apiKey.trim()
-        val clean = existingJob.name.removePrefix("/")
-        val req = Request.Builder()
-            .url("$BASE_URL/v1beta/$clean")
-            .get()
-            .header("x-goog-api-key", key)
-            .build()
-
-        val raw: JsonObject = httpClient.newCall(req).execute().use { res ->
-            val text = res.body.string()
-            if (!res.isSuccessful) {
-                throw GeminiRequestException("ジョブ状態取得エラー: ${extractErrorMessage(text) ?: "HTTP ${res.code}"}", res.code)
-            }
-            json.parseToJsonElement(text).jsonObject
-        }
-
-        val record = mergeLocalJobMeta(normalizeBatchRecord(raw, existingJob.model), existingJob)
-        if (record.state != "JOB_STATE_SUCCEEDED") {
-            throw GeminiRequestException("未完了 (${record.state})")
-        }
-
+        val record = snapshot.job
+        check(record.succeeded) { "未完了" }
         val records = mutableListOf<GalleryRecord>()
         val errors = mutableListOf<String>()
 
-        // Case 1: Inline responses
-        val respContainer = (raw["response"] as? JsonObject) ?: (raw["dest"] as? JsonObject) ?: JsonObject(emptyMap())
-        val inlinedRaw = respContainer["inlinedResponses"] ?: respContainer["inlined_responses"]
-        val inlinedList: List<JsonObject> = when (inlinedRaw) {
-            is JsonArray -> inlinedRaw.mapNotNull { it as? JsonObject }
-            is JsonObject -> ((inlinedRaw["inlinedResponses"] as? JsonArray).orEmpty()).mapNotNull { it as? JsonObject }
-            else -> emptyList()
-        }
-
-        if (inlinedList.isNotEmpty()) {
-            inlinedList.forEachIndexed { idx, item ->
-                val meta = item["metadata"] as? JsonObject
-                val entryKey = (meta?.get("key") as? JsonPrimitive)?.contentOrNull ?: "item-${idx + 1}"
-                val errObj = item["error"] as? JsonObject
-                if (errObj != null) {
-                    val msg = (errObj["message"] as? JsonPrimitive)?.contentOrNull ?: errObj.toString()
-                    errors.add("$entryKey: $msg")
-                    return@forEachIndexed
-                }
-                val respObj = item["response"] as? JsonObject ?: return@forEachIndexed
-                decodeGenerateContentCandidate(entryKey, respObj, record, alphaCleanupThreshold)?.let(records::add)
+        suspend fun readEntry(item: JsonObject, index: Int) {
+            val key = item.string("key") ?: (item["metadata"] as? JsonObject)?.string("key") ?: "#$index"
+            val error = item["error"] as? JsonObject
+            val response = item["response"] as? JsonObject ?: item
+            val failure = error?.string("message") ?: error?.string("status") ?: item.string("message")
+            if (error != null || failure != null) {
+                errors.add("$key: ${failure ?: "処理失敗"}")
+                return
             }
-            return@withContext BatchImportResult(record, records, errors)
+            val result = decodeGenerateContentCandidate(key, response, record, alphaCleanupThreshold)
+            if (result != null) {
+                records.add(result)
+            } else {
+                val candidate = (response["candidates"] as? JsonArray)?.firstOrNull() as? JsonObject
+                val reason = (response["promptFeedback"] as? JsonObject)?.string("blockReason")
+                    ?: candidate?.string("finishMessage") ?: candidate?.string("finishReason")
+                errors.add("$key: 画像なし" + (reason?.let { " ($it)" } ?: ""))
+            }
         }
 
-        // Case 2: Streaming line-by-line JSONL download (zero OOM on large 8K multi-image batches!)
-        val destFile = record.destFileName
-        if (!destFile.isNullOrBlank()) {
-            val dlReq = Request.Builder()
-                .url("$BASE_URL/download/v1beta/${destFile.removePrefix("/")}:download?alt=media")
-                .get()
-                .header("x-goog-api-key", key)
+        suspend fun readSafely(index: Int, parse: () -> JsonObject) {
+            try {
+                readEntry(parse(), index)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: IllegalArgumentException) {
+                // Do not persist raw JSON/base64 in an error message.
+                errors.add("#$index: 結果を読み取れません")
+            }
+        }
+
+        if (!snapshot.inline.isNullOrEmpty()) {
+            snapshot.inline.forEachIndexed { index, element -> readSafely(index + 1) { element.jsonObject } }
+        } else if (!record.destFileName.isNullOrBlank()) {
+            val file = record.destFileName.removePrefix("/").removePrefix("files/")
+            val request = Request.Builder()
+                .url("$BASE_URL/download/v1beta/files/$file:download?alt=media")
+                .header("x-goog-api-key", apiKey.trim())
                 .build()
-            httpClient.newCall(dlReq).execute().use { res ->
-                if (!res.isSuccessful) throw GeminiRequestException("結果DLエラー (${res.code})", res.code)
+            httpClient.newCall(request).execute().use { res ->
+                if (!res.isSuccessful) throw GeminiRequestException("結果取得エラー (${res.code})", res.code)
                 res.body.charStream().buffered(65_536).use { reader ->
-                    var idx = 0
+                    var index = 0
                     while (true) {
                         val line = reader.readLine() ?: break
-                        if (line.isBlank()) continue
-                        idx++
-                        runCatching {
-                            val obj = json.parseToJsonElement(line).jsonObject
-                            val entryKey = (obj["key"] as? JsonPrimitive)?.contentOrNull ?: "line-$idx"
-                            val errObj = obj["error"] as? JsonObject
-                            if (errObj != null) {
-                                val msg = (errObj["message"] as? JsonPrimitive)?.contentOrNull ?: errObj.toString()
-                                errors.add("$entryKey: $msg")
-                            } else {
-                                val respObj = obj["response"] as? JsonObject
-                                if (respObj != null) {
-                                    decodeGenerateContentCandidate(
-                                        entryKey = entryKey,
-                                        responseObj = respObj,
-                                        job = record,
-                                        alphaCleanupThreshold = alphaCleanupThreshold,
-                                    )?.let(records::add)
-                                }
-                            }
-                        }.onFailure { parseErr ->
-                            errors.add("line-$idx: ${parseErr.message}")
-                        }
+                        if (line.isNotBlank()) readSafely(++index) { json.parseToJsonElement(line).jsonObject }
                     }
                 }
             }
-            return@withContext BatchImportResult(record, records, errors)
+        } else if ((record.failedCount ?: 0) == 0) {
+            throw MissingBatchOutputException()
         }
-
-        throw GeminiRequestException("完了ジョブに結果が見つかりませんでした")
+        val missing = (record.requestCount ?: 0) - records.size - errors.size
+        if (missing > 0 || (record.failedCount ?: 0) > errors.size) {
+            errors.add("${maxOf(missing, record.failedCount ?: 0)}件の結果なし")
+        }
+        if (records.isEmpty() && errors.isEmpty()) errors.add("画像なし")
+        BatchImportResult(records, errors)
     }
 
     private suspend fun decodeGenerateContentCandidate(
@@ -504,6 +466,7 @@ class GeminiApiClient(private val outputDir: File) {
 
         for (partElem in parts) {
             val part = partElem as? JsonObject ?: continue
+            if (part.string("thought") == "true") continue
             (part["text"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let(texts::add)
             val inline = (part["inlineData"] as? JsonObject) ?: (part["inline_data"] as? JsonObject)
             val data = (inline?.get("data") as? JsonPrimitive)?.contentOrNull
@@ -511,6 +474,7 @@ class GeminiApiClient(private val outputDir: File) {
                 val mime = (inline["mimeType"] as? JsonPrimitive)?.contentOrNull
                     ?: (inline["mime_type"] as? JsonPrimitive)?.contentOrNull
                     ?: "image/png"
+                if (!mime.startsWith("image/")) continue
                 outputs.add(
                     persistDecodedOutput(
                         base64Data = data,
@@ -526,7 +490,7 @@ class GeminiApiClient(private val outputDir: File) {
         if (outputs.isEmpty()) return null
         return GalleryRecord(
             id = "gal_${UUID.randomUUID().toString().take(12)}",
-            title = "${job.displayName} · $entryKey",
+            title = "${job.displayName} · ${entryKey.substringBefore('-')}",
             prompt = texts.firstOrNull() ?: "${job.displayName} ($entryKey)",
             model = job.model.ifBlank { "gemini-nano-banana-3" },
             taskMode = job.taskMode,
@@ -557,13 +521,18 @@ class GeminiApiClient(private val outputDir: File) {
         val id = "out_${UUID.randomUUID().toString().take(12)}"
         val file = File(outputDir, "$id.$ext")
 
-        var rawBytes = Base64.decode(base64Data, Base64.DEFAULT)
+        var rawBytes = Base64.getDecoder().decode(base64Data)
+        require(rawBytes.isNotEmpty())
         if (!isSvg && isTransparentMode && mimeType.contains("png", ignoreCase = true) && alphaCleanupThreshold > 0) {
             rawBytes = HighResImageEngine.applyAlphaFringeCleanup(rawBytes, alphaCleanupThreshold)
         }
         file.writeBytes(rawBytes)
 
-        val (w, h) = if (isSvg) 0 to 0 else HighResImageEngine.measureDimensions(file)
+        val (w, h) = if (isSvg) 0 to 0 else measureDimensions(file)
+        if (!isSvg && (w <= 0 || h <= 0)) {
+            file.delete()
+            throw IllegalArgumentException("画像を読み取れません")
+        }
         val label = when {
             isSvg -> "Layered SVG"
             isLayerMode && layerIdx == 0 -> "Layer 0 · 背景"
@@ -581,58 +550,9 @@ class GeminiApiClient(private val outputDir: File) {
         )
     }
 
-    private fun mergeLocalJobMeta(remote: AsyncBatchJobRecord, local: AsyncBatchJobRecord): AsyncBatchJobRecord =
-        remote.copy(
-            importedToGallery = local.importedToGallery,
-            taskMode = local.taskMode,
-            imageSize = local.imageSize,
-            aspectRatio = local.aspectRatio,
-            background = local.background,
-            baseReferenceFilePath = local.baseReferenceFilePath,
-            chainedTargetSize = local.chainedTargetSize,
-            stageLabel = local.stageLabel,
-            errorMessage = remote.errorMessage ?: local.errorMessage,
-        )
-
-    private fun normalizeBatchRecord(raw: JsonObject, fallbackModel: String = ""): AsyncBatchJobRecord {
-        val meta = (raw["metadata"] as? JsonObject) ?: raw
-        val dest = (raw["dest"] as? JsonObject)
-            ?: (meta["output"] as? JsonObject)
-            ?: (raw["response"] as? JsonObject)
-        val errObj = raw["error"] as? JsonObject
-        val done = (raw["done"] as? JsonPrimitive)?.booleanOrNull == true
-        val state = (meta["state"] as? JsonPrimitive)?.contentOrNull
-            ?: (raw["state"] as? JsonPrimitive)?.contentOrNull
-            ?: if (done) "JOB_STATE_SUCCEEDED" else "JOB_STATE_PENDING"
-        val destFile = listOf("responsesFile", "fileName", "file_name")
-            .firstNotNullOfOrNull { (dest?.get(it) as? JsonPrimitive)?.contentOrNull }
-        val hasInlined = dest?.get("inlinedResponses") != null ||
-            dest?.get("inlined_responses") != null ||
-            (raw["response"] as? JsonObject)?.get("inlinedResponses") != null
-        val stats = meta["batchStats"] as? JsonObject
-        val reqCount = (stats?.get("requestCount") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
-
-        return AsyncBatchJobRecord(
-            name = (raw["name"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
-            displayName = (meta["displayName"] as? JsonPrimitive)?.contentOrNull
-                ?: (meta["display_name"] as? JsonPrimitive)?.contentOrNull
-                ?: (raw["name"] as? JsonPrimitive)?.contentOrNull
-                ?: "Batch Job",
-            model = ((meta["model"] as? JsonPrimitive)?.contentOrNull ?: fallbackModel).removePrefix("models/"),
-            state = state,
-            createTime = (meta["createTime"] as? JsonPrimitive)?.contentOrNull,
-            updateTime = (meta["updateTime"] as? JsonPrimitive)?.contentOrNull,
-            endTime = (meta["endTime"] as? JsonPrimitive)?.contentOrNull,
-            requestCount = reqCount,
-            destFileName = destFile,
-            hasInlinedResponses = hasInlined,
-            errorMessage = errObj?.let { (it["message"] as? JsonPrimitive)?.contentOrNull ?: it.toString() },
-        )
-    }
-
     private fun encodeFileToBase64(path: String): String {
         val bytes = File(path).readBytes()
-        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+        return Base64.getEncoder().encodeToString(bytes)
     }
 
     private fun extractErrorMessage(bodyText: String): String? = runCatching {

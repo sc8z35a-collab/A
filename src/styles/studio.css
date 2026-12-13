@@ -241,16 +241,6 @@
       radial-gradient(ellipse 55% 40% at 90% 6%, rgba(164, 122, 48, 0.05), transparent 55%);
   }
 
-  /* Tactile optical film-grain depth (zero grid/mesh clichés) */
-  .studio-ambiance {
-    position: fixed;
-    inset: 0;
-    pointer-events: none;
-    z-index: 0;
-    opacity: 0.028;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
-  }
-
   ::selection {
     background-color: var(--accent);
     color: var(--accent-ink);
@@ -315,31 +305,6 @@
    4. STUDIO LAYOUT — Serene Single-Stage Optical Darkroom (Edge-to-Edge)
    ============================================================================ */
 @layer layout {
-  .studio-optical-wash {
-    position: fixed;
-    inset-block-start: 0;
-    inset-inline: 0;
-    block-size: min(400px, 48dvh);
-    z-index: 0;
-    pointer-events: none;
-    overflow: hidden;
-    opacity: 0.15;
-    -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.35) 55%, transparent 100%);
-    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.95) 0%, rgba(0, 0, 0, 0.35) 55%, transparent 100%);
-  }
-
-  :root[data-theme='light'] .studio-optical-wash {
-    opacity: 0.06;
-  }
-
-  .studio-optical-wash img {
-    inline-size: 100%;
-    block-size: 100%;
-    object-fit: cover;
-    object-position: 62% 45%;
-    filter: contrast(1.08) saturate(0.92);
-  }
-
   .studio-header {
     position: sticky;
     inset-block-start: 0;
@@ -364,28 +329,6 @@
     justify-content: space-between;
     gap: 0.75rem;
     padding: 0.56rem 1.15rem;
-  }
-
-  .brand-lockup {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    min-inline-size: 0;
-  }
-
-  .brand-aperture {
-    inline-size: 24px;
-    block-size: 24px;
-    color: var(--accent);
-    flex-shrink: 0;
-  }
-
-  .brand-name {
-    font-family: var(--font-display);
-    font-weight: 800;
-    font-size: 0.92rem;
-    letter-spacing: 0.14em;
-    line-height: 1;
   }
 
   .studio-nav {
@@ -713,6 +656,7 @@
     margin-block-end: 0;
   }
 
+  #api-live-options > label { margin-top: 0.8rem; }
   .field-row-2 {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -806,107 +750,12 @@
     min-block-size: 28px;
   }
 
-  /* 7-Mode Grid */
-  .mode-fieldset {
-    margin-block-end: 0.65rem;
-  }
-
-  .mode-fieldset > legend {
-    margin-block-end: 0.45rem;
-  }
-
-  .mode-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.45rem;
-  }
-
-  .mode-card {
-    position: relative;
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 0.45rem;
-    min-block-size: 36px;
-    padding: 0.42rem 0.65rem;
-    border-radius: var(--radius-md);
-    background: var(--surface-2);
-    border: 1px solid var(--line-subtle);
-    cursor: pointer;
-    text-align: start;
-    transition: background-color 150ms ease, border-color 150ms ease;
-  }
-
-  .mode-card:hover {
-    background: var(--surface-hover);
-  }
-
-  .mode-card.is-selected {
-    background: var(--accent-soft);
-    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  }
-
-  .mode-card-icon {
-    color: var(--ink-2);
-    flex-shrink: 0;
-  }
-
-  .mode-card.is-selected .mode-card-icon {
-    color: var(--accent);
-  }
-
-  .mode-card-name {
-    font-size: 0.8rem;
-    font-weight: 600;
-    color: var(--ink-1);
-    line-height: 1.2;
-  }
-
-  .mode-card.is-selected .mode-card-name {
-    color: var(--accent);
-  }
-
   .mode-subpanel {
     margin-block-start: 0.6rem;
     padding: 0.72rem 0.8rem;
     border-radius: var(--radius-md);
     background: var(--surface-2);
     border: 1px solid var(--line-subtle);
-  }
-
-  /* Optical Viewfinder Blueprint */
-  .viewfinder-stage {
-    position: relative;
-    background: var(--surface-canvas);
-    border: 1px solid var(--line-subtle);
-    border-radius: var(--radius-md);
-    padding: 0.8rem;
-    margin-block-end: 0.85rem;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.55rem;
-  }
-
-  .viewfinder-svg-wrap {
-    inline-size: 100%;
-    block-size: 124px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .viewfinder-readout-row {
-    inline-size: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-family: var(--font-mono);
-    font-size: 0.72rem;
-    font-variant-numeric: tabular-nums;
-    color: var(--ink-2);
-    padding-block-start: 0.45rem;
-    border-block-start: 1px solid var(--line-subtle);
   }
 
   /* Resolution Segmented Radio Pills (label:has(:checked) per Modern Web Guidance) */
@@ -1578,15 +1427,16 @@
   }
 
   /* Async Batch API View */
-  .async-card {
-    padding: 0.85rem 1rem;
+  .async-toolbar {
+    display: flex;
+    justify-content: flex-end;
   }
 
-  .async-submit-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto auto;
-    gap: 0.55rem;
-    align-items: center;
+  .async-jobs-list:empty::before {
+    content: "履歴なし";
+    color: var(--ink-3);
+    text-align: center;
+    font-size: 0.85rem;
   }
 
   .async-jobs-list {
@@ -1608,6 +1458,9 @@
   }
 
   .async-job-info {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+    flex: 1;
     display: flex;
     flex-direction: column;
     gap: 0.2rem;
@@ -2440,9 +2293,7 @@
     gap: 0.38rem;
   }
 
-  .drawer-group .viewfinder-stage {
-    margin-block-end: 0;
-  }
+
 }
 
 /* ============================================================================
@@ -2634,12 +2485,6 @@
     .dock-pill-label {
       display: none;
     }
-    .async-submit-row {
-      grid-template-columns: 1fr 1fr;
-    }
-    .async-submit-row input {
-      grid-column: 1 / -1;
-    }
     .queue-spec-tag {
       display: none;
     }
@@ -2701,9 +2546,22 @@
   }
 
   @media (max-width: 480px) {
-    .brand-name {
-      display: none;
+    .header-inner {
+      padding-inline: 0.5rem;
+      gap: 0.2rem;
     }
+    .header-actions { gap: 0.1rem; }
+    .nav-tab { padding-inline: 0.5rem; }
+    .nav-badge { display: none; }
+    #nav-gallery-count:not([hidden]), #nav-async-count:not([hidden]) {
+      display: inline-block;
+      inline-size: 0.36rem;
+      block-size: 0.36rem;
+      padding: 0;
+      font-size: 0;
+      background: var(--accent);
+    }
+    .header-actions .btn-icon { min-inline-size: 32px; }
   }
 
   /* ========================================================================
@@ -2711,9 +2569,6 @@
      Punch-hole safe-area margins · Slim header · Side-by-side Split Workspace
      ======================================================================== */
   @media (orientation: landscape) and (max-height: 540px) {
-    .studio-optical-wash {
-      block-size: 180px;
-    }
     .studio-header {
       padding-block-start: var(--safe-top);
       padding-inline: max(0.5rem, var(--safe-left)) max(0.5rem, var(--safe-right));

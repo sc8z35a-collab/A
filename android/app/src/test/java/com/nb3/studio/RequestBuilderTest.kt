@@ -91,7 +91,7 @@ class RequestBuilderTest {
 
         val tinyEff = RequestBuilder.resolveEffectiveItemConfig(cfg8k, item, listOf(tinyRef), 0)
         assertEquals(
-            listOf(ImageSizeOption.S1K, ImageSizeOption.S4K, ImageSizeOption.S8K),
+            listOf(ImageSizeOption.S2K, ImageSizeOption.S8K),
             RequestBuilder.resolveUpscaleStages(tinyEff),
         )
     }
